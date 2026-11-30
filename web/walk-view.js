@@ -58,14 +58,25 @@ export function mountWalk(root, ctx) {
     return el;
   }
 
+  // 元素在路这张画布上的排版位置。不用屏幕坐标：还在滑进来的卡带着位移，线会画偏
+  function layoutBox(element) {
+    let left = 0;
+    let top = 0;
+    for (let node = element; node && node !== journeyEl; node = node.offsetParent) {
+      left += node.offsetLeft;
+      top += node.offsetTop;
+    }
+    return { left, top, width: element.offsetWidth, height: element.offsetHeight };
+  }
+
   // 支路：从卡下面的“后来呢”分出去。同一个人的后来到路牌是实线，路牌到各人是点线。
   function drawBranch(branch, line, box) {
     const rootId = branch.dataset.branch;
     const path = branch.closest(".lane").classList.contains("a") ? "a" : "b";
-    const branchBox = branch.getBoundingClientRect();
+    const branchLeft = layoutBox(branch).left;
     const small = box.width < 700;
-    const stem = branchBox.left - box.left + (small ? 4 : 12);
-    const twig = branchBox.left - box.left + (small ? 11 : 28);
+    const stem = branchLeft + (small ? 4 : 12);
+    const twig = branchLeft + (small ? 11 : 28);
     const bend = small ? 8 : 14;
     const grow = drawing?.root === rootId ? performance.now() - drawing.at : null;
     let order = 0;
@@ -83,14 +94,12 @@ export function mountWalk(root, ctx) {
     let forkTop = null;
     for (const sign of branch.querySelectorAll(":scope > .branch-sign")) {
       const parentId = sign.dataset.from;
-      const parent = find(`card:${parentId}`);
-      const next = parent?.querySelector(".voice-next");
-      const label = sign.querySelector(".way-sign").getBoundingClientRect();
+      const next = find(`card:${parentId}`)?.querySelector(".voice-next");
       if (!next) continue;
-      const nextBox = next.getBoundingClientRect();
-      const forkY = nextBox.top - box.top + Math.min(24, nextBox.height / 2);
-      const signY = label.top - box.top + label.height / 2;
-      const signX = label.left - box.left;
+      const label = layoutBox(sign.querySelector(".way-sign"));
+      const nextBox = layoutBox(next);
+      const forkY = nextBox.top + Math.min(36, nextBox.height / 2);
+      const signY = label.top + label.height / 2;
       let start;
       if (parentId === rootId) {
         // 第一层从主路上分出来
@@ -98,18 +107,20 @@ export function mountWalk(root, ctx) {
         start = `M${x} ${forkY}C${x} ${forkY + 24} ${stem} ${forkY + 4} ${stem} ${forkY + 30}`;
         if (forkTop === null) forkTop = forkY;
       } else {
-        const x = nextBox.left - box.left;
+        // 往下接的那个人：从他自己“后来呢”的位置出发
+        const x = layoutBox(next.firstElementChild).left;
         start = `M${x} ${forkY}Q${stem} ${forkY} ${stem} ${forkY + 18}`;
       }
-      stroke("later", `${start}L${stem} ${signY - bend}Q${stem} ${signY} ${Math.min(signX, stem + bend)} ${signY}L${signX} ${signY}`,
+      stroke("later", `${start}L${stem} ${signY - bend}Q${stem} ${signY} ${Math.min(label.left, stem + bend)} ${signY}L${label.left} ${signY}`,
         `person:${parentId}`, `pin:${sign.dataset.sign}`);
-      const from = label.bottom - box.top;
+      const from = label.top + label.height;
       for (const stop of branch.querySelectorAll(`:scope > .stop[data-pin="${CSS.escape(sign.dataset.sign)}"]`)) {
-        const voice = stop.querySelector(".voice").getBoundingClientRect();
-        const y = stop.getBoundingClientRect().top - box.top + 40;
-        stroke("trail", `M${twig} ${from}L${twig} ${y - bend}Q${twig} ${y} ${twig + bend} ${y}L${voice.left - box.left} ${y}`,
+        const voice = layoutBox(stop.querySelector(".voice"));
+        const stopBox = layoutBox(stop);
+        const y = stopBox.top + 40;
+        stroke("trail", `M${twig} ${from}L${twig} ${y - bend}Q${twig} ${y} ${twig + bend} ${y}L${voice.left} ${y}`,
           `pin:${sign.dataset.sign}`, `person:${stop.dataset.key.slice(5)}`);
-        bottom = Math.max(bottom ?? 0, stop.getBoundingClientRect().bottom - box.top - 30);
+        bottom = Math.max(bottom ?? 0, stopBox.top + stopBox.height - 30);
       }
     }
     if (forkTop !== null && bottom !== null) line.branch = { top: forkTop, bottom, x: stem };

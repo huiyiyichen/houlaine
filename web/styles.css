@@ -367,9 +367,9 @@ main:focus { outline: none; }
   font-size: 14px; color: var(--ink-soft);
 }
 .walk-concerns { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; }
-.assist-label { margin-inline-end: 4px; font-family: var(--display); font-weight: 900; font-size: 15px; color: var(--ink); }
+.assist-label { margin-inline-end: 4px; font-family: var(--display); font-weight: 900; font-size: 15px; line-height: 1.3; color: var(--ink); }
 .walk-filter-btn {
-  padding: 4px 12px; border-radius: 999px;
+  padding: 2px 12px; border-radius: 999px;
   border: 1px solid var(--line); background: transparent; color: var(--ink-soft);
   font-size: 13.5px; line-height: 1.45;
   transition: border-color .25s, background .25s, color .25s;
@@ -593,7 +593,7 @@ mark.m-concern { text-decoration: underline wavy var(--ink); text-decoration-thi
 .mm-origin { fill: var(--ink); }
 /* 屏幕不够宽时，给小地图让出右边一条窄道，免得压到正文 */
 @media (min-width: 1000px) {
-  .walk .journey, .walk .trailheads { margin-right: max(0px, calc(96px - clamp(16px, 4vw, 48px) - max(0px, (100vw - 1180px) / 2))); }
+  .walk .journey, .walk .trailheads, .walk #roadEnd { margin-right: max(0px, calc(96px - clamp(16px, 4vw, 48px) - max(0px, (100vw - 1180px) / 2))); }
 }
 
 /* 对照：两边原话并排，停在屏幕下方 */
