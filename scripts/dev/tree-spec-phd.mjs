@@ -2,15 +2,31 @@
 // 每一句都必须是这张卡来源摘要里的逐字切片，并且从句首到句末；加载时逐条核对，不过就报错。
 // 图钉名和归组是人工挑的（模拟模型分组），只用于前端开发，不进正式产品。
 
-const BOUNDARY = /[。！？!?…；;~～\s]/u;
+const PUNCT = /[。！？!?…；;~～]/u;
+const SPACE = /\s/u;
+
+// 空白左边是句末标点时算句界；左边是汉字（否定字除外）或右引号括号时，右边还不能是英文字母数字。
+function boundaryAt(text, i) {
+  const ch = text[i] ?? "";
+  if (PUNCT.test(ch)) return true;
+  if (!SPACE.test(ch)) return false;
+  let l = i - 1;
+  while (l >= 0 && SPACE.test(text[l])) l--;
+  let r = i + 1;
+  while (r < text.length && SPACE.test(text[r])) r++;
+  const left = text[l] ?? "";
+  if (PUNCT.test(left)) return true;
+  const leftOk = (/\p{Script=Han}/u.test(left) && !/[不没未别无非勿莫]/u.test(left)) || /[”’」』）)】》]/u.test(left);
+  return leftOk && !/[A-Za-z0-9]/.test(text[r] ?? "");
+}
 
 // docs/13 4.2 的引文边界规则（参考实现；正式实现在 server/verify.js，由 BE-1 完成）。
 export function sentenceAligned(excerpt, quote) {
   if (!quote) return false;
   for (let i = excerpt.indexOf(quote); i !== -1; i = excerpt.indexOf(quote, i + 1)) {
     const end = i + quote.length;
-    const startOk = i === 0 || BOUNDARY.test(excerpt[i - 1]);
-    const endOk = end === excerpt.length || BOUNDARY.test(quote.at(-1)) || BOUNDARY.test(excerpt[end]);
+    const startOk = i === 0 || boundaryAt(excerpt, i - 1);
+    const endOk = end === excerpt.length || boundaryAt(excerpt, end - 1) || boundaryAt(excerpt, end);
     if (startOk && endOk) return true;
   }
   return false;
