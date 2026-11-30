@@ -377,6 +377,8 @@ export function walkHtml(ctx, { heading, sparseHtml = "", walkerSrc }) {
     `<div class="walk-head"><h1 class="display">${heading}</h1>${sparseHtml}` +
     (switches || anchors ? `<div class="walk-assist">${switches}${anchors}</div>` : "") +
     `<p class="walk-filter-note" id="concernNote" role="status">${concernNote(model, view)}</p></div>` +
+    // 两条路名只在路上吸顶，走到路尽头就跟着路一起滚走
+    '<div class="walk-road">' +
     `<div class="trailheads" id="trailheads" data-side="${pathShown}">${trailheads}</div>` +
     `<div class="path-tabs" role="group" aria-label="选择要看的路">${tabs}</div>` +
     `<div class="journey" id="journey" data-show="${pathShown}">` +
@@ -385,7 +387,7 @@ export function walkHtml(ctx, { heading, sparseHtml = "", walkerSrc }) {
     '<span class="trunk-mobile">往下滚，跟着看山走完这条路 · 点上方切换另一条</span></p></div>' +
     `<div id="stages">${stagesHtml(ctx)}</div>` +
     `<div class="walker" id="walker" aria-hidden="true"><img data-kanshan="stroll" src="${walkerSrc}" alt=""></div></div>` +
-    `<div class="onward">${counts[other] ? `<button type="button" class="btn quiet mobile-switch-path" data-path="${other}">换看「${esc(pathName(model, other))}」（${counts[other]} 段）</button>` : ""}</div>` +
+    `<div class="onward">${counts[other] ? `<button type="button" class="btn quiet mobile-switch-path" data-path="${other}">换看「${esc(pathName(model, other))}」（${counts[other]} 段）</button>` : ""}</div></div>` +
     `<div id="roadEnd">${roadEndHtml(model, ctx.journey, ctx.now)}</div>` +
     '<div class="dock" id="dock" role="dialog" aria-labelledby="dockTitle" tabindex="-1" hidden></div>' +
     '<button type="button" class="minimap" id="minimap" data-overview aria-label="看整张图" hidden></button></section>';

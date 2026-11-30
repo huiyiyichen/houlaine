@@ -440,6 +440,14 @@ describe("路尽头", () => {
     assert.equal(text(all(items[1], (node) => node.tag === "blockquote")[0]), "我决定不读了，去上班。");
   });
 
+  test("吸顶的两条路名只管到路走完，不盖住路尽头", () => {
+    const { page } = render(sample(), newWalkView());
+    const road = byClass(page, "walk-road")[0];
+    for (const name of ["trailheads", "path-tabs", "journey"]) assert.equal(byClass(road, name).length, 1, name);
+    assert.equal(byClass(road, "road-end").length, 0);
+    assert.equal(byClass(page, "road-end").length, 1);
+  });
+
   test("顺序是样本说明、后悔、换路、轮到你；不放带路和圆桌的占位", () => {
     const journey = sample();
     journey.map.regrets = [{ path: "a", text: "有人后悔。", from: ["a1"] }];
