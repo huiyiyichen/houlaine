@@ -9,3 +9,5 @@ cache/crossroads/*.tmp
 # 本机应用设置与临时文件，不进仓库
 .claude/
 *.log
+# 前端对话的工作目录
+.worktrees/
