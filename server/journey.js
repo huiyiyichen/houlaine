@@ -14,6 +14,7 @@ const EXTRACT_BATCH_SIZE = 8;
 const VERIFY_BATCH_SIZE = 8;
 const MIN_QUOTE_LENGTH = 22;
 const MAX_QUOTE_LENGTH = 280;
+const PRESET_QUOTE_LIMITS = { minimum: 30, maxLength: 240 };
 const MIN_TRANSITION_EVIDENCE_LENGTH = 12;
 const MAX_TRANSITIONS = 4;
 const REFILL_MIN_PER_PATH = 5;
@@ -669,7 +670,7 @@ export async function understand(situation, llm, signal) {
     "3) 优先围绕真正拉开过来人经历差异的维度发问：如经济独立与家庭收入压力、是否跨专业或转方向、手头已有机会或保底去向的满意度、更看重短期回报还是长期平台与城市节奏、备考或试错成本承受度、对导师或目标岗位的了解程度；" +
     '4) 共 2 到 3 道题，每题 3 到 4 个选项；选项必须互斥、具体、接地气、正面直接回答题干，绝不出现「看能不能考上」「看情况」这类答非所问的选项；中性兜底最多留 1 个（如「说不清」「还没想好」且 tag 必须为 null）。示例问题 {"ask":"家里或自己现在急着挣钱吗？","options":[' +
     '{"label":"希望尽快经济独立","tag":"经济压力"},{"label":"能支撑两三年过渡","tag":"有缓冲期"},{"label":"说不清","tag":null}]}。' +
-    "tag 用于相似度排序和地图上的关注点开关（2 到 8 字），跨题至少给出 3 个不同的具体标签，中性回答用 null。" +
+    "tag 用于相似度排序和地图上的关注点开关（2 到 8 字），中性回答用 null。" +
     "queries 每条路输出 3 条刻意覆盖不同时间阶段、简短接地气的知乎搜索词（每条 2 到 4 个词空格分隔，8 到 24 字，不写长句不加括号；路名抽象时落到具体常见行业/去向词）：" +
     "第 1 条偏做决定与前期（第 0 到 2 年或短周期初期）：结合该路自然搭配前期词（如 刚选择/刚决定/第一年/头两年/刚入职/备考/研一研二/裸辞休息/半年后 + 真实经历/亲身经历）；" +
     "第 2 条偏中后期（第 3 到 5 年以后，短周期如 gap 或情感话题用半年后/一年后/回来找工作）：结合该路搭配中后期词（如 毕业后/工作几年/几年后/后来怎么样/现状）；" +
@@ -705,7 +706,7 @@ export async function understand(situation, llm, signal) {
   }
   enforceRisk(screenRisk(a + " " + b));
 
-  let questions = list(result.questions).slice(0, 3).map((item) => {
+  const questions = list(result.questions).slice(0, 3).map((item) => {
     const seenLabels = new Set();
     const options = [];
     for (const option of list(item?.options)) {
@@ -726,9 +727,6 @@ export async function understand(situation, llm, signal) {
   }
   if (questions.length < 2) {
     throw new AppError("MODEL_ERROR", "看山这次没能整理好追问，可以重新提交这段处境。", 502);
-  }
-  if (journeyConcerns({ questions }, []).length < 3) {
-    questions = [...questions.slice(0, 2), FALLBACK_QUESTIONS[0]];
   }
 
   const queries = Object.fromEntries([["a", a], ["b", b]].map(([path, name]) => [
@@ -847,11 +845,10 @@ function quoteCharacters(value) {
   return cleanModelQuote(plainExcerpt(value)).replace(/[\p{P}\s]/gu, "");
 }
 
-function alignCardQuote(excerpt, quote, strictQuality) {
+function alignCardQuote(excerpt, quote, strictQuality, limits) {
   const candidate = cleanModelQuote(plainExcerpt(quote));
   const length = Array.from(candidate).length;
-  if (length < MIN_QUOTE_LENGTH || length > MAX_QUOTE_LENGTH) return null;
-  const limits = { minimum: MIN_QUOTE_LENGTH, maxLength: MAX_QUOTE_LENGTH };
+  if (length < limits.minimum || length > limits.maxLength) return null;
   const aligned = alignQuote(excerpt, quote, { ...limits, expandSentence: false });
   if (!aligned || aligned.score !== 1) return null;
   if (aligned.method === "exact" && (!strictQuality || isCleanSentenceBoundary(aligned.text))) return aligned;
@@ -880,20 +877,17 @@ function alignedSentence(excerpt, candidate) {
   return span && verifiedQuote(excerpt, span.quote, 1) === span.quote ? span : null;
 }
 
-function cardTreeFields(excerpt, assessment, aligned, concernDefs, prepared) {
-  const event = assessment.event === undefined
-    ? expandToSentence(plainExcerpt(excerpt), aligned.text, aligned.span.start)
-    : alignedSentence(excerpt, assessment.event);
-  if (!event || verifiedQuote(excerpt, event.quote, 1) !== event.quote ||
-      (assessment.event !== undefined && sentenceCount(event.quote) > 2)) return null;
-  const later = assessment.event === undefined ? null : alignedSentence(excerpt, assessment.later);
+function cardTreeFields(excerpt, assessment, aligned, concernDefs) {
+  const candidate = alignedSentence(excerpt, assessment.event);
+  const event = candidate && sentenceCount(candidate.quote) <= 2
+    ? candidate : { quote: aligned.text, ...aligned.span };
+  const later = alignedSentence(excerpt, assessment.later);
   const concerns = [];
-  for (const { key, conditionId } of concernDefs) {
-    const evidence = prepared
-      ? (conditionId ? [assessment.conditions?.[conditionId]?.evidence] : [])
-      : list(assessment.concerns).filter((item) => item?.key === key).map((item) => item.quote);
-    for (const candidate of evidence) {
-      const span = alignedSentence(excerpt, candidate);
+  const evidence = list(assessment.concerns);
+  for (const { key } of concernDefs) {
+    for (const item of evidence) {
+      if (item?.key !== key) continue;
+      const span = alignedSentence(excerpt, item.quote);
       if (!span || sentenceCount(span.quote) !== 1) continue;
       concerns.push({ key, quote: span.quote });
       break;
@@ -911,9 +905,8 @@ function collectVerifiedCards(
   { maxPerPath = MAX_CARDS_PER_PATH, strictQuality = false, prepared = false } = {}
 ) {
   const byKey = new Map(sources.map((source) => [source.key, source]));
-  const concernDefs = journeyConcerns(outline, tags).map((concern) => ({
-    ...concern, conditionId: list(outline.conditions).find(({ mappedTag }) => mappedTag === concern.key)?.id
-  }));
+  const concernDefs = journeyConcerns(outline, tags);
+  const quoteLimits = prepared ? PRESET_QUOTE_LIMITS : { minimum: MIN_QUOTE_LENGTH, maxLength: MAX_QUOTE_LENGTH };
   const seen = new Set();
   const funnel = {
     read: sources.length,
@@ -937,19 +930,18 @@ function collectVerifiedCards(
       funnel.dropped_no_story++;
       continue;
     }
-    let aligned = alignCardQuote(source.excerpt, assessment.quote, strictQuality);
+    let aligned = alignCardQuote(source.excerpt, assessment.quote, strictQuality, quoteLimits);
     if (!aligned || (strictQuality && !isCleanSentenceBoundary(aligned.text))) {
       funnel.dropped_mismatch++;
       continue;
     }
-    if (strictQuality) {
-      const whole = expandToSentence(plainExcerpt(source.excerpt), aligned.text, aligned.span.start);
-      if (whole?.quote !== aligned.text) {
-        aligned = alignQuote(source.excerpt, whole?.quote, { expandSentence: false });
-        if (aligned?.text !== whole?.quote || aligned?.span.start !== whole?.start || !isCleanSentenceBoundary(aligned?.text)) {
-          funnel.dropped_mismatch++;
-          continue;
-        }
+    const whole = expandToSentence(plainExcerpt(source.excerpt), aligned.text, aligned.span.start);
+    if (whole?.quote !== aligned.text) {
+      aligned = whole && alignQuote(source.excerpt, whole.quote, { ...quoteLimits, expandSentence: false });
+      if (!aligned || aligned.text !== whole.quote || aligned.span.start !== whole.start ||
+          (strictQuality && !isCleanSentenceBoundary(aligned.text))) {
+        funnel.dropped_mismatch++;
+        continue;
       }
     }
     const { text, span, contextBefore, contextAfter } = aligned;
@@ -962,17 +954,13 @@ function collectVerifiedCards(
       funnel.dropped_no_story++;
       continue;
     }
-    const treeFields = cardTreeFields(source.excerpt, assessment, aligned, concernDefs, prepared);
-    if (!treeFields) {
-      funnel.dropped_mismatch++;
-      continue;
-    }
     const role = sanitizeBadge(source.badge) || sanitizeRoleFromText(source.excerpt, assessment.role_from_text);
     const clippedTags = unique(list(assessment.tags).filter((tag) => tags.includes(tag)));
     const transition = verifyTransition(assessment.transition, source, outline);
     verifiedCards.push({
       id: source.key.replace(":", "-"), path, stage, text, span, contextBefore, contextAfter, role, author: source.author,
-      votes: source.votes, year: source.year, url: source.url, tags: clippedTags, ...treeFields,
+      votes: source.votes, year: source.year, url: source.url, tags: clippedTags,
+      ...cardTreeFields(source.excerpt, assessment, aligned, concernDefs),
       conditions: assessment.conditions,
       factors: assessment.factors,
       ...(transition ? { transition } : {})

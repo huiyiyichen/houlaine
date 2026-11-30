@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
+import { sentenceAligned as referenceSentenceAligned } from "../scripts/dev/tree-spec-phd.mjs";
 import { buildGraph, inferOutcome, mergeGraphPatch, OUTCOMES, verifyDualTransition } from "./graph.js";
 import { assembleJourney } from "./journey.js";
 import { loadPrepared } from "./prepared.js";
@@ -214,6 +215,8 @@ test("loadPrepared 从三个真实快照补齐拓扑和物理上下文，保留�
       const { start, end } = item.span;
       assert.equal(excerpt.slice(start, end), item.text, item.id);
       assert.equal(verifiedQuote(excerpt, item.text, 22), item.text);
+      assert.ok(referenceSentenceAligned(excerpt, item.text), `${preset.id}/${item.id} 正文句界`);
+      assert.ok([...item.text].length >= 30 && [...item.text].length <= 240, item.id);
       assert.equal(typeof item.contextBefore, "string");
       assert.equal(typeof item.contextAfter, "string");
       assert.ok(excerpt.slice(0, start).trimEnd().endsWith(item.contextBefore));
@@ -241,6 +244,7 @@ test("三个旧快照按各路阶段落钉，每张卡有原话事件，后来�
     assert.equal(journey.cards.length, 15, preset.id);
     assert.equal(snapshot.assessments.length, journey.cards.length, preset.id);
     assert.ok(snapshot.assessments.every((assessment) => !Object.hasOwn(assessment, "outcome")));
+    assert.deepEqual(journey.concerns, preset.conditions.map(({ mappedTag }) => ({ key: mappedTag, label: mappedTag })));
     const expectedGroups = new Map();
     for (const card of journey.cards) {
       const key = `${card.path}:${stageNames[card.stage]}`;
@@ -248,7 +252,9 @@ test("三个旧快照按各路阶段落钉，每张卡有原话事件，后来�
       expectedGroups.get(key).push(card.id);
       assert.ok(card.event.quote.includes(card.text));
       assert.ok(sentenceAligned(excerpts.get(card.id), card.event.quote));
+      assert.ok(referenceSentenceAligned(excerpts.get(card.id), card.event.quote), `${preset.id}/${card.id} 事件句界`);
       assert.equal(card.later, null);
+      assert.deepEqual(card.concerns, [], `${preset.id}/${card.id} 旧缓存没有模型关注点`);
     }
     assert.deepEqual(journey.tree.pins.map(({ path, label, cardIds }) => [`${path}:${label}`, cardIds]), [...expectedGroups]);
     for (const pin of journey.tree.pins) {
@@ -265,9 +271,14 @@ test("三个旧快照按各路阶段落钉，每张卡有原话事件，后来�
   const laidOff = prepared.get("city").cards.find(({ id }) => id === "article-1932025539234861369");
   assert.match(laidOff.text, /我被裁了/);
   assert.equal(laidOff.outcome, null);
-  const doctorate = prepared.get("phd").cards.find(({ id }) => id === "answer-38606421868");
-  assert.deepEqual(doctorate.concerns, [
-    { key: "导师", quote: "原来老板是有人管着的，遇到不合理的事儿劳动监察大队真管啊！" },
-    { key: "怕不适合", quote: "我博二退学参加工作才知道。" }
-  ]);
+  const exam = prepared.get("exam").cards;
+  const gaosong = exam.find(({ id }) => id === "article-1890527633663579813");
+  assert.match(gaosong.event.quote, /^之后是熟悉的“触底反弹”展开/u);
+  assert.match(gaosong.event.quote, /属于 2023 届考研，我2025 届考研二战上岸/u);
+  assert.match(exam.find(({ id }) => id === "answer-2757148285").text, /^现状：毕业的时候/u);
+  const city = prepared.get("city").cards;
+  const teacher = city.find(({ id }) => id === "answer-2047074672055957289");
+  assert.match(teacher.text, /^你问我现在后悔嘛，我很后悔/u);
+  assert.match(teacher.contextBefore, /考上了教师/u);
+  assert.match(city.find(({ id }) => id === "answer-174052772").text, /^-+2018年10月记-+ 我2013年/u);
 });

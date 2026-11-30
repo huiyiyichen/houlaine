@@ -192,7 +192,7 @@ test("后来只接受同一摘要中事件之后的原话，关注点只接受�
     { later: null },
     { later: null, quote: event, concerns: [{ key: "通勤", quote: event }] },
     { event: undefined, later: { quote: later } },
-    { event: { quote: "我去了另一个摘要里才有的城市。" }, later: null }
+    { event: { quote: "我去了另一个摘要里才有的城市。" }, quote: event, later: { quote: later } }
   ];
   const records = cases.map((_, index) => ({
     Url: `https://www.zhihu.com/answer/${9890 + index}`,
@@ -222,32 +222,51 @@ test("后来只接受同一摘要中事件之后的原话，关注点只接受�
       return input.events ? { groups: [] } : {};
     }
   });
-  assert.deepEqual(assessed, cases.slice(0, -1).map((_, i) => `answer-${9890 + i}`));
+  assert.deepEqual(assessed, cases.map((_, i) => `answer-${9890 + i}`));
   assert.equal(result.cards[0].text, multi);
   assert.deepEqual(result.cards[0].span, { start: before.length, end: before.length + multi.length });
   assert.deepEqual(result.cards.map((card) => [card.id, card.event, card.later, card.concerns]), [
     ["answer-9890", { quote: event }, { quote: later }, [{ key: "通勤", quote: event }]],
     ...[9891, 9892, 9893, 9894].map((id) => [`answer-${id}`, { quote: event }, null, []]),
     ["answer-9895", { quote: event }, null, [{ key: "通勤", quote: event }]],
-    ["answer-9896", { quote: multi }, null, []]
+    ["answer-9896", { quote: multi }, null, []],
+    ["answer-9897", { quote: event }, { quote: later }, []]
   ]);
   assert.deepEqual(new Set(result.concerns.map(({ key }) => key)), new Set(["通勤", "房租", "收入"]));
 });
 
-test("不同追问标签不足时复用现成追问，让开关仍对应用户能选的标签", async () => {
+test("追问标签不足时保留模型的原题，关注点可以只有两项或为空", async () => {
   const options = [{ label: "通勤方便", tag: "通勤" }, { label: "房租低", tag: "房租" }, { label: "说不清", tag: null }];
-  const outline = await understand(treeOutline.title, {
-    json: async () => ({
-      ...treeOutline, risk: "none", ambiguous: false,
-      questions: [{ ask: "你看重什么？", options }, { ask: "你最放心不下什么？", options }]
-    })
-  });
-  assert.equal(outline.questions.length, 3);
-  assert.deepEqual(outline.questions.slice(0, 2).map(({ options }) => options), [options, options]);
-  const extra = outline.questions[2].options.filter(({ tag }) => tag !== null).map(({ tag }) => tag);
-  assert.deepEqual(extra, ["成长空间", "稳定节奏", "收入"]);
-  const journey = assembleJourney(outline, [], [], {}, ["房租"]);
-  assert.deepEqual(journey.concerns, ["房租", "通勤", "成长空间", "稳定节奏"].map((tag) => ({ key: tag, label: tag })));
+  for (const [asks, choices, keys] of [
+    [["你看重什么？", "你最放心不下什么？", "搬回去后你最在意什么？"], options, ["房租", "通勤"]],
+    [["你看重什么？", "你最放心不下什么？"], options.map((option) => ({ ...option, tag: null })), []]
+  ]) {
+    const questions = asks.map((ask) => ({ ask, options: choices }));
+    const outline = await understand(treeOutline.title, {
+      json: async () => ({ ...treeOutline, risk: "none", ambiguous: false, questions })
+    });
+    assert.deepEqual(outline.questions, questions);
+    const journey = assembleJourney(outline, [], [], {}, ["房租"]);
+    assert.deepEqual(journey.concerns, keys.map((tag) => ({ key: tag, label: tag })));
+  }
+});
+
+test("模型事件超过两句时用卡片原话，按照替换后的位置核对后来", () => {
+  const before = "我刚到上海时暂住在同学家里。";
+  const selected = "我在上海工作的第二年，搬到地铁站旁边，通勤每天短了将近一个小时。";
+  const later = "后来我和同事在地铁站附近一起租了房。";
+  const excerpt = before + selected + later;
+  const sources = normalizeSources([9918, 9919].map((id) => ({ Url: `https://www.zhihu.com/answer/${id}`, ContentText: excerpt })));
+  const assessments = [later, before].map((next, index) => ({
+    key: `answer:${9918 + index}`, is_first_person: true, path: "a", stage: 1,
+    quote: selected.slice(1), event: { quote: excerpt }, later: { quote: next }
+  }));
+  const journey = assembleJourney(treeOutline, sources, assessments);
+  assert.equal(journey.funnel.dropped_mismatch, 0);
+  assert.deepEqual(journey.cards.map(({ id, text, event, later }) => ({ id, text, event, later })), [
+    { id: "answer-9918", text: selected, event: { quote: selected }, later: { quote: later } },
+    { id: "answer-9919", text: selected, event: { quote: selected }, later: null }
+  ]);
 });
 
 test("每条路独立分组，陌生、重复和跨路 ID 或调用失败会使该路回到核对后阶段", async (t) => {
@@ -757,6 +776,8 @@ test("prepared.js 清理 opening 的 author 与 asks，并按 Asia/Shanghai 输�
   const dir = await mkdtemp(join(tmpdir(), "houlaine-prepared-"));
   try {
     const quote = "我决定辞掉北京的工作回到省会，后来发现生活的重心全变了。";
+    const legacyText = quote + " 后面还写了很多具体的感受和日常变化，足够支撑一段完整引文。";
+    const income = "收入少了一截，但还能付得起每个月的房租和伙食。";
     const snapshot = {
       generated_at: "2026-11-21T00:00:00.000Z",
       sources: [
@@ -768,7 +789,7 @@ test("prepared.js 清理 opening 的 author 与 asks，并按 Asia/Shanghai 输�
           EditTime: Date.parse("2023-12-31T16:30:00Z") / 1000, // 2024-01-01 +08:00
           VoteUpCount: 10,
           Url: "https://www.zhihu.com/question/10/answer/100",
-          ContentText: quote + " 后面还写了很多具体的感受和日常变化，足够支撑一段完整引文。",
+          ContentText: legacyText,
           CommentInfoList: [
             { Content: "  <em>后来呢</em>，现在怎么样了？  " },
             { Content: "纯路过点赞" },
@@ -783,14 +804,15 @@ test("prepared.js 清理 opening 的 author 与 asks，并按 Asia/Shanghai 输�
           EditTime: Date.parse("2022-05-01T00:00:00Z") / 1000,
           VoteUpCount: 5,
           Url: "https://www.zhihu.com/question/10/answer/200",
-          ContentText: "毕业后我直接去企业工作了，头两年每天都在跑现场，收获比想象中更踏实。"
+          ContentText: "毕业后我直接去企业工作了，头两年每天都在跑现场，收获比想象中更踏实。" + income
         }
       ],
       assessments: [
         { key: "answer:100", is_first_person: true, path: "a", stage: 0, outcome: "steady",
-          quote: quote + " 后面还写了很多具体的感受和日常变化，足够支撑一段完整引文。" },
+          quote: legacyText.slice(1), conditions: { cond_money: { weight: 0.85, evidence: quote } } },
         { key: "answer:200", is_first_person: true, path: "b", stage: 1, outcome: "regret",
-          quote: "毕业后我直接去企业工作了，头两年每天都在跑现场，收获比想象中更踏实。" }
+          quote: "毕业后我直接去企业工作了，头两年每天都在跑现场，收获比想象中更踏实。",
+          concerns: [{ key: "钱", quote: income }, { key: "导师", quote: "我进组以后每周都要和导师讨论进度。" }] }
       ],
       synthesis: {},
       opening: { content_id: "open-1", quote },
@@ -798,7 +820,12 @@ test("prepared.js 清理 opening 的 author 与 asks，并按 Asia/Shanghai 输�
     };
     await writeFile(join(dir, "phd.json"), JSON.stringify(snapshot), "utf8");
     const { prepared, opening } = await loadPrepared(pathToFileURL(dir + "/"));
-    assert.deepEqual(prepared.get("phd").cards.map(({ outcome, later }) => [outcome, later]), [[null, null], [null, null]]);
+    const cards = prepared.get("phd").cards;
+    assert.deepEqual(cards.map(({ outcome, later }) => [outcome, later]), [[null, null], [null, null]]);
+    assert.equal(cards[0].text, legacyText);
+    assert.deepEqual(cards[0].event, { quote: legacyText });
+    assert.deepEqual(cards[0].span, { start: 0, end: legacyText.length });
+    assert.deepEqual(cards.map(({ concerns }) => concerns), [[], [{ key: "钱", quote: income }]]);
     assert.deepEqual(opening, {
       quote,
       url: "https://www.zhihu.com/question/10/answer/100",
@@ -934,10 +961,11 @@ test("cleanModelQuote 剥离外层成对引号与首尾省略号，同时严守 
     { Url: "https://www.zhihu.com/answer/701", AuthorName: "甲", ContentText: excerpt },
     { Url: "https://www.zhihu.com/answer/702", AuthorName: "乙", ContentText: `实话实说：${exact22}，但也涨薪慢。` },
     { Url: "https://www.zhihu.com/answer/703", AuthorName: "丙", ContentText: `实话实说：${short21}。` },
-    { Url: "https://www.zhihu.com/answer/704", AuthorName: "丁", ContentText: quote281 },
+    { Url: "https://www.zhihu.com/answer/704", AuthorName: "丁", ContentText: quote280 },
     { Url: "https://www.zhihu.com/answer/705", AuthorName: "戊", ContentText: quote281 },
     { Url: "https://www.zhihu.com/answer/706", AuthorName: "己", ContentText: excerpt },
-    { Url: "https://www.zhihu.com/answer/707", AuthorName: "庚", ContentText: excerpt }
+    { Url: "https://www.zhihu.com/answer/707", AuthorName: "庚", ContentText: excerpt },
+    { Url: "https://www.zhihu.com/answer/708", AuthorName: "辛", ContentText: quote281 }
   ]);
   const assessments = [
     { key: "answer:701", is_first_person: true, path: "a", stage: 2, quote: `“……${core}……”`, role_from_text: "「芯片制造一线」" },
@@ -946,14 +974,17 @@ test("cleanModelQuote 剥离外层成对引号与首尾省略号，同时严守 
     { key: "answer:704", is_first_person: true, path: "a", stage: 3, quote: quote280 }, // 280 字通过
     { key: "answer:705", is_first_person: true, path: "a", stage: 3, quote: quote281 }, // 281 字拦截
     { key: "answer:706", is_first_person: true, path: "a", stage: 2, quote: "我在芯片制造一线干了四年...整体感受还是挺真实的。" }, // 中间拼接省略号坚决拦截
-    { key: "answer:707", is_first_person: true, path: "a", stage: 2, quote: core.replace("四年", "五年") } // 改一字坚决拦截
+    { key: "answer:707", is_first_person: true, path: "a", stage: 2, quote: core.replace("四年", "五年") }, // 改一字坚决拦截
+    { key: "answer:708", is_first_person: true, path: "b", stage: 3, quote: quote280 } // 对齐需要 281 字，也拦截
   ];
   const res = assembleJourney(outline, sources, assessments);
   assert.deepEqual(res.cards.map((c) => c.id).sort(), ["answer-701", "answer-702", "answer-704"]);
   const card701 = res.cards.find((c) => c.id === "answer-701");
-  assert.equal(card701.text, core);
+  assert.equal(card701.text, `先说背景：${core}`);
   assert.equal(card701.role, "芯片制造一线");
-  assert.equal(res.funnel.dropped_mismatch, 4);
+  assert.equal(res.cards.find(({ id }) => id === "answer-702").text, `实话实说：${exact22}，但也涨薪慢。`);
+  assert.equal(res.cards.find(({ id }) => id === "answer-704").text, quote280);
+  assert.equal(res.funnel.dropped_mismatch, 5);
 });
 
 test("assembleJourney 支持 stage 4 没提具体年份的讲述、单路 8 张上限排序，且预置路口 4 阶段零回归", async () => {

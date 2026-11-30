@@ -340,6 +340,9 @@ async function checkPreparedCards(prepared, rawSnapshots) {
         sec.failures.push(`路口 ${preset.id} 卡片 ${card.id} 原话长度超过 240 字`);
       }
       const excerpt = plainExcerpt(source.ContentText);
+      if (!sentenceAligned(excerpt, card.text)) {
+        sec.failures.push(`路口 ${preset.id} 卡片 ${card.id} 正文未按原话句界切片`);
+      }
       const pin = placed.get(card.id);
       if (pin?.path !== card.path || pin?.label !== (stageNames[card.stage] ?? undatedStageName)) {
         sec.failures.push(`路口 ${preset.id} 卡片 ${card.id} 的图钉缺失或路线、阶段不匹配`);
@@ -352,6 +355,9 @@ async function checkPreparedCards(prepared, rawSnapshots) {
         card.later && (!sentenceAligned(excerpt, card.later.quote) ||
           excerpt.indexOf(card.later.quote) < excerpt.indexOf(card.event.quote) + card.event.quote.length)) {
         sec.failures.push(`路口 ${preset.id} 卡片 ${card.id} 的后来没有原话依据或顺序不符`);
+      }
+      if (!Array.isArray(assessment?.concerns) && card.concerns.length !== 0) {
+        sec.failures.push(`路口 ${preset.id} 卡片 ${card.id} 缓存缺少模型关注点，卡片关注点应为空`);
       }
       for (const { key, quote } of card.concerns) {
         if (!concernKeys.has(key) || !sentenceAligned(excerpt, quote) || sentenceCount(quote) !== 1) {
@@ -413,7 +419,7 @@ async function checkPreparedCards(prepared, rawSnapshots) {
     sec.failures.push(`预置卡片总数不足（当前 ${totalCards} 张，预期 >= 22 张）`);
   }
   sec.notes.push(`累计逐字核对 ${totalCards} 张卡片（其中 ${verifiedRoles} 张含核对身份，其余诚实留空）、${totalGaps} 处空白段`);
-  sec.notes.push(`核对 ${totalPins} 枚预置图钉的归属、卡片新引文与旧结局标记`);
+  sec.notes.push(`核对 ${totalPins} 枚预置图钉的归属、卡片正文和新引文句界、关注点及旧结局标记`);
   return sec;
 }
 
