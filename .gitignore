@@ -1,0 +1,11 @@
+.env
+.env.*
+!.env.example
+node_modules/
+output/
+.playwright-cli/
+cache/crossroads/*.tmp
+
+# 本机应用设置与临时文件，不进仓库
+.claude/
+*.log

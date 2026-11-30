@@ -1,0 +1,229 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { test } from "node:test";
+import { buildGraph, inferOutcome, mergeGraphPatch, OUTCOMES, verifyDualTransition } from "./graph.js";
+import { assembleJourney } from "./journey.js";
+import { loadPrepared } from "./prepared.js";
+import { presets } from "./presets.js";
+import { plainExcerpt, verifiedQuote } from "./verify.js";
+import { normalizeSources } from "./zhihu.js";
+
+const outline = {
+  title: "毕业后在哪座城工作？",
+  paths: { a: { name: "留在大城市" }, b: { name: "回老家" } },
+  questions: [
+    { options: [{ label: "工资多少", tag: "工资" }, { label: "岗位好找吗", tag: "求职方向" }, { label: "说不清", tag: null }] },
+    { options: [{ label: "租房成本", tag: "租房" }, { label: "通勤远近", tag: "通勤" }, { label: "房租", tag: "租房" }] }
+  ]
+};
+
+function card(id, path, stage, text, tags, extra = {}) {
+  return { id, path, stage, text, tags, ...extra };
+}
+
+const cards = [
+  card("stay", "a", 1, "我留在上海工作，工资足够付租房开销，第一年就存下了一笔钱。", ["工资", "租房"]),
+  card("return", "b", 1, "我回老家工作以后很后悔，工资扣掉租房开销后就所剩无几了。", ["工资", "租房"]),
+  card("pressure", "a", 2, "我进公司三年，每天高压加班到半夜，焦虑得一周都失眠。", ["通勤"]),
+  card("switch", "b", 2, "我留在大城市做运营四年，后来辞职回老家考上了农商行。", ["求职方向"], {
+    transition: { from: "a", to: "b", summary: "从上海运营岗位辞职回乡", evidence: "我留在大城市做运营四年，后来辞职回老家考上了农商行。" }
+  }),
+  card("jobs", "b", 0, "我在县城面试了几轮，最后选了离爸妈近的岗位，方便照顾他们。", ["求职方向"]),
+  card("commute", "a", 3, "我买房后改坐地铁通勤，虽然单程更长，但我很后悔没有早点搬家。", ["通勤"], {
+    outcome: "steady",
+    factors: [{ id: "fac_commute", label: "地铁通勤变化", evidence: "我买房后改坐地铁通勤，" }]
+  })
+];
+
+function assertTopology(graph, graphCards) {
+  const byId = new Map(graphCards.map((item) => [item.id, item]));
+  const conditions = new Set(graph.conditions.map(({ id }) => id));
+  const factors = new Map(graph.factors.map((factor) => [factor.id, factor]));
+  const layers = new Set(graph.edges.map(({ layer }) => layer));
+  assert.deepEqual(layers, new Set(["cond_to_factor", "factor_to_card", "card_to_outcome"]));
+  assert.equal(new Set(graph.edges.map(({ layer, source, target }) => JSON.stringify([layer, source, target]))).size, graph.edges.length);
+  assert.deepEqual(graph.outcomes, OUTCOMES);
+  for (const factor of factors.values()) {
+    assert.ok(factor.cardIds.length > 0);
+    assert.ok(factor.expandQuery.includes(factor.label));
+    const memberPaths = new Set(factor.cardIds.map((id) => byId.get(id).path));
+    assert.equal(factor.pathBias, memberPaths.size === 1 ? [...memberPaths][0] : "both");
+    for (const id of factor.cardIds) {
+      assert.ok(byId.get(id).factors.some(({ id }) => id === factor.id));
+      assert.ok(graph.edges.some((edge) => edge.layer === "factor_to_card" && edge.source === factor.id && edge.target === id));
+    }
+  }
+  for (const edge of graph.edges) {
+    assert.ok(edge.weight > 0 && edge.weight <= 1);
+    if (edge.layer === "cond_to_factor") {
+      assert.ok(conditions.has(edge.source) && factors.has(edge.target));
+      assert.ok(factors.get(edge.target).cardIds.some((id) => byId.get(id).conditions[edge.source]?.weight > 0));
+    } else if (edge.layer === "factor_to_card") {
+      assert.ok(factors.get(edge.source).cardIds.includes(edge.target));
+      assert.equal(edge.path, byId.get(edge.target).path);
+    } else {
+      assert.equal(edge.target, byId.get(edge.source).outcome);
+      assert.equal(edge.path, byId.get(edge.source).path);
+      assert.equal(edge.weight, 1);
+    }
+  }
+  for (const item of graphCards) {
+    assert.ok(OUTCOMES.some(({ id }) => id === item.outcome));
+    assert.ok(item.factors.length);
+    const counter = byId.get(item.counterExampleId);
+    assert.ok(counter && counter.id !== item.id && (counter.path !== item.path || counter.outcome !== item.outcome), item.id);
+    assert.equal(graph.edges.filter((edge) => edge.layer === "card_to_outcome" && edge.source === item.id).length, 1);
+  }
+}
+
+test("buildGraph 构建四层拓扑，核验卡片证据并按相似度配对反例", () => {
+  const input = structuredClone(cards);
+  [input[1], input[2]] = [input[2], input[1]];
+  input[0].conditions = {
+    cond_工资: { weight: 0.8, evidence: "工资足够付租房开销" },
+    cond_通勤: { weight: 1, evidence: "我每周从月球乘火箭通勤" }
+  };
+  const before = structuredClone(input);
+  const sourcesById = new Map(input.map(({ id, text }) => [id, { excerpt: text }]));
+  const { graph, cards: enriched } = buildGraph({ outline, cards: input, sourcesById });
+
+  assert.deepEqual(input, before);
+  assert.equal(graph.conditions.length, 4);
+  assert.equal(new Set(graph.conditions.map(({ id }) => id)).size, 4);
+  assert.deepEqual(new Set(graph.conditions.map(({ mappedTag }) => mappedTag)), new Set(["工资", "租房", "求职方向", "通勤"]));
+  assert.ok(graph.factors.length >= 5 && graph.factors.length <= 8);
+  assert.ok(graph.factors.some(({ id }) => id === "fac_commute"));
+  assertTopology(graph, enriched);
+  assert.deepEqual(enriched.map(({ outcome }) => outcome), ["steady", "struggle", "regret", "switched", "steady", "steady"]);
+  assert.equal(enriched[0].counterExampleId, "return");
+  assert.equal(enriched[0].conditions.cond_工资.weight, 0.8);
+  assert.ok(!Object.hasOwn(enriched[0].conditions, "cond_通勤"));
+  assert.equal(inferOutcome({ text: "虽然累，我并不后悔当初留下来。" }), "steady");
+  assert.equal(buildGraph({ outline, cards: cards.slice(0, 1) }).cards[0].counterExampleId, null);
+});
+
+test("verifyDualTransition 分别对齐两端并兼容旧单段改道切片", () => {
+  const from = "我在<em>上海</em>做了四年软件开发，";
+  const to = "后来辞职回老家成了中学老师。";
+  const excerpt = `毕业时工作并不好找。 ${from}${to} 我在学校带了三届毕业班。`;
+  const raw = { from: "留在大城市", to: "回老家", summary: "从上海的软件开发转到老家教书" };
+  const explicit = verifyDualTransition({
+    ...raw, from_evidence: "我在上海做了四年的软件开发，", to_evidence: to
+  }, excerpt, outline);
+  const legacy = verifyDualTransition({ ...raw, evidence: from + to }, excerpt, outline);
+  for (const fitted of [explicit, legacy]) {
+    assert.equal(fitted.from, "a");
+    assert.equal(fitted.to, "b");
+    assert.equal(fitted.from_evidence.replace(/，$/u, ""), "我在上海做了四年软件开发");
+    assert.equal(fitted.to_evidence, to);
+    for (const key of ["from_evidence", "to_evidence", "evidence"]) {
+      assert.equal(verifiedQuote(excerpt, fitted[key], 4), fitted[key]);
+    }
+  }
+  assert.equal(legacy.evidence, plainExcerpt(from + to));
+  assert.equal(verifyDualTransition({
+    ...raw, evidence: from + to, from_evidence: from, to_evidence: "搬到冰岛以后我成为火山向导。"
+  }, excerpt, outline), null);
+  assert.equal(verifyDualTransition({ ...raw, to: raw.from, evidence: from + to }, excerpt, outline), null);
+});
+
+test("mergeGraphPatch 稳定去重、保留原节点并长出一组可达的新边", async () => {
+  const { cards: existingCards, graph: existingGraph } = buildGraph({ outline, cards: cards.slice(0, 2) });
+  const updatedOutline = { ...outline, conditions: [
+    { id: "cond_override", label: "区位", low: "较远", high: "较近", mappedTag: "区位", defaultWeight: 0.5 }
+  ] };
+  const newCard = card("apprentice", "b", 2, "我在县城跟师傅学了两年电工，工资和租房支出都能稳定下来。", ["工资"], {
+    factors: [{ id: "fac_apprentice", label: "师徒带教", evidence: "我在县城跟师傅学了两年电工，" }]
+  });
+  const addedCards = [{ ...cards[0], text: "这条同 ID 记录不应覆盖已有卡片。" }, newCard, { ...newCard, tags: [] }];
+  const merged = mergeGraphPatch({ outline: updatedOutline, existingCards, addedCards, existingGraph });
+
+  assert.deepEqual(merged.addedCardIds, ["apprentice"]);
+  assert.deepEqual(merged.cards.map(({ id }) => id), ["stay", "return", "apprentice"]);
+  assert.equal(merged.cards[0].text, existingCards[0].text);
+  assert.deepEqual(merged.cards.at(-1).tags, ["工资"]);
+  assert.deepEqual(merged.graph.conditions, existingGraph.conditions);
+  assert.deepEqual(merged.graph.factors.slice(0, existingGraph.factors.length).map(({ id }) => id), existingGraph.factors.map(({ id }) => id));
+  assert.ok(merged.graph.edges.some(({ layer, source, target }) => layer === "cond_to_factor" && source === "cond_工资" && target === "fac_apprentice"));
+  assert.ok(merged.graph.edges.some(({ layer, source, target }) => layer === "factor_to_card" && source === "fac_apprentice" && target === newCard.id));
+  assert.ok(merged.graph.edges.some(({ layer, source, target }) => layer === "card_to_outcome" && source === newCard.id && target === "steady"));
+  assertTopology(merged.graph, merged.cards);
+  const repeated = mergeGraphPatch({ outline, existingCards: merged.cards, addedCards, existingGraph: merged.graph });
+  assert.deepEqual(repeated, { ...merged, addedCardIds: [] });
+
+  const { prepared } = await loadPrepared();
+  const phd = prepared.get("phd");
+  const quote = "我读博后在档案馆跟着师傅修古籍，才发现自己愿意留在这个方向。";
+  const branch = card("archive", "a", 0, quote, [], {
+    factors: [{ id: "fac_archive", label: "古籍修复实践", evidence: quote }]
+  });
+  assert.equal(phd.graph.factors.length, 8);
+  const expanded = mergeGraphPatch({
+    outline: presets[0], existingCards: phd.cards, existingGraph: phd.graph, addedCards: [branch]
+  });
+  assert.deepEqual(expanded.graph.factors.slice(0, 8).map(({ id }) => id), phd.graph.factors.map(({ id }) => id));
+  assert.ok(expanded.graph.edges.some(({ source, target }) => source === "fac_archive" && target === branch.id));
+  assertTopology(expanded.graph, expanded.cards);
+});
+
+test("三个预置路口的选项标签互斥，并保留旧快照使用的全部标签", () => {
+  const legacy = {
+    phd: ["怕不适合", "怕后悔", "导师", "钱"],
+    city: ["工作机会", "收入开销", "离家远近", "刚做决定", "长期生活"],
+    exam: ["再考结果", "脱产备考", "边工作边准备", "求职方向", "第一份工作"]
+  };
+  assert.deepEqual(presets.map(({ id }) => id), Object.keys(legacy));
+  for (const { id, questions, conditions } of presets) {
+    const tags = questions.flatMap(({ options }) => options.map(({ tag }) => tag).filter((tag) => tag !== null));
+    assert.equal(new Set(tags).size, tags.length, id);
+    for (const tag of legacy[id]) assert.ok(tags.includes(tag), `${id} 缺少 ${tag}`);
+    assert.equal(conditions.length, 4);
+    assert.equal(new Set(conditions.map(({ id }) => id)).size, 4);
+    assert.equal(new Set(conditions.map(({ mappedTag }) => mappedTag)).size, 4);
+    for (const axis of conditions) {
+      assert.ok(tags.includes(axis.mappedTag));
+      assert.notEqual(axis.low, axis.high);
+      assert.equal(axis.defaultWeight, 0.5);
+    }
+  }
+});
+
+test("loadPrepared 从三个真实快照补齐拓扑和物理上下文，保留原卡片引文", async () => {
+  const { prepared } = await loadPrepared();
+  assert.deepEqual([...prepared.keys()], ["phd", "city", "exam"]);
+  for (const preset of presets) {
+    const snapshot = JSON.parse(await readFile(new URL(`../cache/crossroads/${preset.id}.json`, import.meta.url), "utf8"));
+    const sources = normalizeSources(snapshot.sources);
+    const excerpts = new Map(sources.map(({ key, excerpt }) => [key.replace(":", "-"), excerpt]));
+    const tags = preset.questions.flatMap(({ options }) => options.map(({ tag }) => tag).filter(Boolean));
+    const baseline = assembleJourney(preset, sources, snapshot.assessments, snapshot.synthesis, tags, snapshot.generated_at);
+    const { graph, cards: loaded } = prepared.get(preset.id);
+    assert.deepEqual(loaded.map(({ id, text }) => [id, text]), baseline.cards.map(({ id, text }) => [id, text]));
+    assert.deepEqual(graph.conditions, preset.conditions);
+    assert.ok(graph.factors.length >= 5 && graph.factors.length <= 8);
+    assert.ok(graph.edges.length >= 45 && graph.edges.length <= 120);
+    assertTopology(graph, loaded);
+    assert.ok(loaded.some(({ contextBefore }) => contextBefore) && loaded.some(({ contextAfter }) => contextAfter));
+
+    for (const [index, item] of loaded.entries()) {
+      const excerpt = plainExcerpt(excerpts.get(item.id));
+      const { start, end } = item.span;
+      assert.equal(excerpt.slice(start, end), item.text, item.id);
+      assert.equal(verifiedQuote(excerpt, item.text, 22), item.text);
+      assert.equal(typeof item.contextBefore, "string");
+      assert.equal(typeof item.contextAfter, "string");
+      assert.ok(excerpt.slice(0, start).trimEnd().endsWith(item.contextBefore));
+      assert.ok(excerpt.slice(end).trimStart().startsWith(item.contextAfter));
+      for (const { evidence } of [...Object.values(item.conditions), ...item.factors]) {
+        assert.equal(verifiedQuote(excerpt, evidence, 4), evidence);
+      }
+      if (baseline.cards[index].transition) {
+        assert.equal(item.transition.evidence, baseline.cards[index].transition.evidence);
+        for (const key of ["from_evidence", "to_evidence"]) {
+          assert.equal(typeof item.transition[key], "string");
+          assert.equal(verifiedQuote(excerpt, item.transition[key], 4), item.transition[key]);
+        }
+      }
+    }
+  }
+});

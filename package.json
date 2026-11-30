@@ -1,0 +1,14 @@
+{
+  "name": "houlaine",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "node scripts/quick-start.mjs",
+    "check": "node scripts/self-check.js",
+    "test": "node --test",
+    "precompute": "node scripts/precompute.js"
+  }
+}

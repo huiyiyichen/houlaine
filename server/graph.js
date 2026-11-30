@@ -1,0 +1,305 @@
+import { alignEvidence } from "./aligner.js";
+import { hasAffirmativeRegret } from "./journey.js";
+import { stageNames, undatedStageName } from "./presets.js";
+import { plainExcerpt } from "./verify.js";
+
+export const OUTCOMES = [
+  { id: "steady", label: "走顺/留下来" },
+  { id: "struggle", label: "煎熬/拉扯中" },
+  { id: "regret", label: "明确后悔" },
+  { id: "switched", label: "中途换路重来" }
+];
+
+const PATHS = ["a", "b"];
+const STRUGGLE = /高压|挣扎|崩溃|焦虑|延毕|迷茫|两难|煎熬|拉扯|难熬|顶不住|压力(?:很大|太大)|失眠|折磨/u;
+const TOPICS = [
+  ["advisor", "导师与团队关系", ["导师", "初步了解导师", "熟悉课题组"], /导师|博导|课题组|组会|老板|师门/u],
+  ["money", "收入与经济缓冲", ["钱", "收入开销", "博士期间收入", "家庭有缓冲"], /工资|薪资|收入|经济压力|奖学金|存款|攒钱|挣钱|房贷/u],
+  ["research", "科研适配与毕业进度", ["怕不适合"], /科研|实验|论文|延毕|拒稿|发文章/u],
+  ["career", "岗位机会与职业方向", ["工作机会", "求职方向", "行业岗位筛选"], /岗位|求职|招聘|面试|offer|晋升|编制/iu],
+  ["first_job", "首份工作的待遇与门槛", ["第一份工作"], /第一份工作|校招|春招|应届|外包/u],
+  ["family", "家人陪伴与照护", ["离家远近"], /陪伴|离家|父母|爸妈|照顾|陪产/u],
+  ["housing", "住房与通勤成本", [], /租房|租住|房租|搬家|买房|通勤|地铁/u],
+  ["settling", "迁居后的生活磨合", ["刚做决定", "长期生活"], /回老家|回到.{0,4}家乡|返乡|北漂|沪漂|安家|落户/u],
+  ["exam", "考试结果与再考机会", ["再考结果"], /上岸|落榜|一战|二战|三战|考研失利|考研失败/u],
+  ["prep", "备考时间与工作冲突", ["脱产备考", "边工作边准备", "备考工作冲突"], /脱产|在职.{0,6}考|边工作边|工作之余|辞职.{0,6}备考/u],
+  ["tradeoff", "试错后的反思与取舍", ["怕后悔"], /后悔|重新选|重来一次|回头看/u],
+  ["pace", "工作节奏与身心负担", [], /加班|失眠|焦虑|耗竭|崩溃|难熬|工作节奏/u]
+];
+
+const list = (value) => Array.isArray(value) ? value : [];
+const round = (number) => Math.round(number * 1000) / 1000;
+const clamp = (number) => Math.max(0, Math.min(1, number));
+const usable = (text) => typeof text === "string" && /[\p{L}\p{N}]/u.test(text);
+const align = (excerpt, evidence, minimum = 4) =>
+  usable(evidence) ? alignEvidence(excerpt, evidence, { minimum, maxLength: 280 })?.text : undefined;
+const physicalEvidence = (excerpt, evidence) =>
+  usable(evidence) ? (excerpt ? align(excerpt, evidence) : evidence) : undefined;
+
+function resolvePath(value, outline) {
+  const path = typeof value === "string" ? value.trim() : "";
+  return PATHS.find((id) => path && (
+    path === outline?.paths?.[id]?.name || [id, `path ${id}`, `路${id}`].includes(path.toLowerCase())
+  ));
+}
+
+function splitLegacyEvidence(evidence) {
+  const midpoint = evidence.length / 2;
+  const cuts = [...evidence.matchAll(/[，,。！？!?；;、]|\s+(?=然后|后来|随后|转而|改去)/gu)]
+    .map((match) => match.index + match[0].length)
+    .filter((cut) => usable(evidence.slice(0, cut)) && usable(evidence.slice(cut)) &&
+      evidence.slice(0, cut).trim().length >= 4 && evidence.slice(cut).trim().length >= 4)
+    .sort((a, b) => Math.abs(a - midpoint) - Math.abs(b - midpoint));
+  const cut = cuts.find((index) => /^(?:然后|后来|随后|转而|改去|辞职|奔赴|回到|再从)/u.test(evidence.slice(index).trim()))
+    ?? cuts.find((index) => /[。！？!?]/u.test(evidence[index - 1]) && Math.abs(index - midpoint) <= midpoint / 2)
+    ?? cuts[0];
+  // 一句紧凑的原话可以同时证明两端，保留完整改道叙述。
+  return cut === undefined ? [evidence, evidence] : [evidence.slice(0, cut).trim(), evidence.slice(cut).trim()];
+}
+
+export function verifyDualTransition(rawTransition, rawExcerpt, outline) {
+  const from = resolvePath(rawTransition?.from, outline);
+  const to = resolvePath(rawTransition?.to, outline);
+  const summary = plainExcerpt(rawTransition?.summary).slice(0, 60);
+  if (!from || !to || from === to || !usable(summary)) return null;
+
+  const evidence = align(rawExcerpt, rawTransition.evidence);
+  if (rawTransition.from_evidence != null || rawTransition.to_evidence != null) {
+    const fromEvidence = align(rawExcerpt, rawTransition.from_evidence);
+    const toEvidence = align(rawExcerpt, rawTransition.to_evidence);
+    if (!fromEvidence || !toEvidence) return null;
+    return { from, to, summary, evidence: evidence ?? toEvidence, from_evidence: fromEvidence, to_evidence: toEvidence };
+  }
+  if (!evidence) return null;
+  const [fromEvidence, toEvidence] = splitLegacyEvidence(evidence);
+  return { from, to, summary, evidence, from_evidence: fromEvidence, to_evidence: toEvidence };
+}
+
+export function inferOutcome(card) {
+  if (OUTCOMES.some(({ id }) => id === card.outcome)) return card.outcome;
+  if (hasTransitionProof(card.transition)) return "switched";
+  if (hasAffirmativeRegret(card.text)) return "regret";
+  const text = (card.text ?? "").replace(/(?:没有|不再)(?:任何)?(?:压力|焦虑|迷茫|失眠)/gu, "");
+  return STRUGGLE.test(text) ? "struggle" : "steady";
+}
+
+function hasTransitionProof(transition) {
+  if (!PATHS.includes(transition?.from) || !PATHS.includes(transition?.to) || transition.from === transition.to ||
+      !usable(transition.summary)) return false;
+  return transition.from_evidence != null || transition.to_evidence != null
+    ? usable(transition.from_evidence) && usable(transition.to_evidence)
+    : usable(transition.evidence);
+}
+
+function collectConditions(outline, rawGraph, tags) {
+  const conditions = new Map();
+  const mappedTags = new Set();
+  const add = (item) => {
+    if (!item || ![item.id, item.label, item.low, item.high, item.mappedTag].every(usable) ||
+        conditions.has(item.id) || mappedTags.has(item.mappedTag) || conditions.size === 4) return;
+    const { id, label, low, high, mappedTag, defaultWeight } = item;
+    conditions.set(id, { id, label, low, high, defaultWeight: Number.isFinite(defaultWeight) ? clamp(defaultWeight) : 0.5, mappedTag });
+    mappedTags.add(mappedTag);
+  };
+  list(rawGraph?.conditions).forEach(add);
+  if (conditions.size < 3) list(outline.conditions).forEach(add);
+  if (conditions.size < 3) {
+    const rows = list(outline.questions).map(({ options }) => list(options).filter(({ tag }) => usable(tag)));
+    for (let index = 0; index < Math.max(0, ...rows.map((options) => options.length)); index++) {
+      for (const options of rows) {
+        const option = options[index];
+        if (!option) continue;
+        const { tag, label } = option;
+        add({ id: `cond_${tag}`, label: tag, low: "不优先", high: label || tag, mappedTag: tag });
+      }
+    }
+    if (conditions.size < 3) {
+      for (const tag of list(tags).filter(usable)) {
+        add({ id: `cond_${tag}`, label: tag, low: "不优先", high: "优先考虑", mappedTag: tag });
+      }
+    }
+  }
+  return [...conditions.values()];
+}
+
+function matchingQuote(text, matches) {
+  const clause = text.split(/(?<=[，,。！？!?；;])/u).find((part) => part.trim().length >= 6 && matches(part));
+  return clause?.trim();
+}
+
+function enrichConditions(card, conditions, excerpt) {
+  const entries = [];
+  for (const { id, mappedTag } of conditions) {
+    const supplied = card.conditions?.[id];
+    const evidence = physicalEvidence(excerpt, supplied?.evidence);
+    if (Number.isFinite(supplied?.weight) && evidence) {
+      entries.push([id, { weight: clamp(supplied.weight), evidence }]);
+      continue;
+    }
+    const topic = TOPICS.find(([, , tags]) => tags.includes(mappedTag));
+    const tagged = list(card.tags).includes(mappedTag);
+    const quote = matchingQuote(card.text, (part) => part.includes(mappedTag) || topic?.[3].test(part));
+    const fallback = (tagged || quote) && physicalEvidence(excerpt, quote ?? card.text);
+    if (fallback) entries.push([id, { weight: tagged ? 0.85 : 0.65, evidence: fallback }]);
+  }
+  return Object.fromEntries(entries);
+}
+
+function collectFactors(cards, rawFactors, excerpts, paths, expanding) {
+  const catalog = new Map();
+  const byLabel = new Map();
+  const register = (id, label, priority, expandQuery) => {
+    const key = catalog.has(id) ? id : byLabel.get(label) ?? id;
+    if (!catalog.has(key)) {
+      catalog.set(key, { id: key, label, priority, expandQuery, members: new Map() });
+      byLabel.set(label, key);
+    }
+    return catalog.get(key);
+  };
+  const supplied = list(rawFactors).filter((factor) => usable(factor?.id) && usable(factor?.label));
+  for (const { id, label, expandQuery } of supplied) register(id, label, 0, expandQuery);
+
+  for (const card of cards) {
+    const excerpt = excerpts.get(card.id);
+    const factors = list(card.factors);
+    for (const factor of factors) {
+      if (!usable(factor?.id) || !usable(factor?.label) || !usable(factor.evidence)) continue;
+      const evidence = physicalEvidence(excerpt, factor.evidence);
+      if (evidence) register(factor.id, factor.label, 1).members.set(card.id, evidence);
+    }
+    const cardQuote = physicalEvidence(excerpt, card.text);
+    for (const factor of supplied) {
+      if (cardQuote && list(factor.cardIds).includes(card.id) &&
+          !factors.some((item) => item?.id === factor.id || item?.label === factor.label)) {
+        register(factor.id, factor.label, 0).members.set(card.id, cardQuote);
+      }
+    }
+    const add = (id, label, evidence, priority) => {
+      if (!evidence) return;
+      const members = register(id, label, priority).members;
+      if (!members.has(card.id)) members.set(card.id, evidence);
+    };
+    for (const [id, label, tags, pattern] of TOPICS) {
+      const evidence = matchingQuote(card.text, (part) => pattern.test(part));
+      if (evidence || list(card.tags).some((tag) => tags.includes(tag))) {
+        add(`fac_${id}`, label, physicalEvidence(excerpt, evidence) ?? cardQuote, 2);
+      }
+    }
+    for (const tag of list(card.tags).filter(usable)) {
+      if (TOPICS.some(([, , tags]) => tags.includes(tag))) continue;
+      const evidence = matchingQuote(card.text, (part) => part.includes(tag));
+      add(`fac_tag_${tag}`, tag, physicalEvidence(excerpt, evidence) ?? cardQuote, 2);
+    }
+    const path = paths?.[card.path]?.name ?? `路线 ${card.path.toUpperCase()}`;
+    const stage = stageNames[card.stage] ?? undatedStageName;
+    add(`fac_stage_${card.path}_${card.stage}`, `${path} · ${stage}`, cardQuote, 3);
+  }
+
+  const candidates = [...catalog.values()].filter(({ members }) => members.size > 0);
+  const selected = [];
+  const uncovered = new Set(cards.map(({ id }) => id));
+  const addSelected = (factor) => {
+    selected.push(factor);
+    for (const id of factor.members.keys()) uncovered.delete(id);
+  };
+  const preferred = candidates.filter(({ priority }) => priority < 2).sort((a, b) => a.priority - b.priority);
+  (expanding ? preferred : preferred.slice(0, 8)).forEach(addSelected);
+  const remaining = candidates.filter(({ priority }) => priority >= 2);
+  while (remaining.length && (selected.length < 8 || (expanding && uncovered.size))) {
+    const gain = (factor) => [...factor.members.keys()].filter((id) => uncovered.has(id)).length;
+    remaining.sort((a, b) => gain(b) - gain(a) || a.priority - b.priority || b.members.size - a.members.size);
+    const next = remaining.shift();
+    if (!gain(next) && (selected.length >= 8 || (next.priority === 3 && selected.length >= 5))) break;
+    addSelected(next);
+  }
+  return selected;
+}
+
+function overlap(left, right) {
+  const common = [...left].filter((value) => right.has(value)).length;
+  return common ? common / (left.size + right.size - common) : 0;
+}
+
+function pairCounterExamples(cards, conditions) {
+  const vectors = cards.map((card) => {
+    const weights = conditions.map(({ id }) => card.conditions[id]?.weight ?? 0);
+    return { weights, norm: Math.hypot(...weights), tags: new Set(card.tags), factors: new Set(card.factors.map(({ id }) => id)) };
+  });
+  return cards.map((card, index) => {
+    const left = vectors[index];
+    let best = -1;
+    let counterExampleId = null;
+    for (const [otherIndex, other] of cards.entries()) {
+      if (other.id === card.id || (other.path === card.path && other.outcome === card.outcome)) continue;
+      const right = vectors[otherIndex];
+      const dot = left.weights.reduce((sum, weight, axis) => sum + weight * right.weights[axis], 0);
+      const cosine = left.norm && right.norm ? dot / (left.norm * right.norm) : 0;
+      const score = cosine + overlap(left.tags, right.tags) + overlap(left.factors, right.factors);
+      if (score > best) {
+        best = score;
+        counterExampleId = other.id;
+      }
+    }
+    return { ...card, counterExampleId };
+  });
+}
+
+function buildEdges(conditions, factors, cards) {
+  const cardsById = new Map(cards.map((card) => [card.id, card]));
+  const conditionEdges = conditions.flatMap(({ id }) => factors.map(({ id: target, cardIds }) => {
+    const sum = cardIds.reduce((total, cardId) => total + (cardsById.get(cardId).conditions[id]?.weight ?? 0), 0);
+    return { layer: "cond_to_factor", source: id, target, weight: round(sum / cardIds.length) };
+  }).filter(({ weight }) => weight >= 0.15).sort((a, b) => b.weight - a.weight));
+  const factorEdges = cards.flatMap((card) => card.factors.map(({ id }) => ({
+    layer: "factor_to_card", source: id, target: card.id, path: card.path, weight: round(1 / Math.sqrt(card.factors.length))
+  })));
+  const outcomeEdges = cards.map(({ id, path, outcome }) => ({
+    layer: "card_to_outcome", source: id, target: outcome, path, weight: 1
+  }));
+  return [...conditionEdges, ...factorEdges, ...outcomeEdges];
+}
+
+function assembleGraph({ outline, cards, rawGraph = null, sourcesById = null, tags = [] }, expanding) {
+  const conditions = collectConditions(outline, rawGraph, tags);
+  const excerpts = new Map(cards.map(({ id }) => {
+    const source = sourcesById instanceof Map ? sourcesById.get(id) : sourcesById?.[id];
+    return [id, typeof source === "string" ? source : source?.excerpt ?? source?.ContentText];
+  }));
+  const selected = collectFactors(cards, rawGraph?.factors, excerpts, outline.paths, expanding);
+  const factors = selected.map(({ id, label, members, expandQuery }) => {
+    const cardIds = [...members.keys()];
+    const paths = new Set(cards.filter((card) => members.has(card.id)).map((card) => card.path));
+    const pathBias = paths.size === 1 ? [...paths][0] : "both";
+    const query = [outline.paths?.[pathBias]?.name ?? outline.title, label, "亲身经历"].filter(Boolean).join(" ");
+    return { id, label, cardIds, pathBias, expandQuery: usable(expandQuery) ? expandQuery : query };
+  });
+  const enriched = cards.map((card) => {
+    const excerpt = excerpts.get(card.id);
+    // 增量请求可能只携带新卡的来源，沿用旧卡上已核验的双端切片。
+    const transition = verifyDualTransition(card.transition, excerpt ?? card.text, outline) ??
+      (!excerpt && card.transition?.from_evidence && hasTransitionProof(card.transition) ? card.transition : null);
+    const outcome = inferOutcome({ ...card, transition });
+    return { ...card, transition, outcome, conditions: enrichConditions(card, conditions, excerpt),
+      factors: selected.filter(({ members }) => members.has(card.id)).map(({ id, label, members }) => ({
+        id, label, evidence: members.get(card.id)
+      })) };
+  });
+  return { graph: { conditions, factors, outcomes: OUTCOMES, edges: buildEdges(conditions, factors, enriched) },
+    cards: pairCounterExamples(enriched, conditions) };
+}
+
+export function buildGraph(input) {
+  return assembleGraph(input, false);
+}
+
+export function mergeGraphPatch({ outline, existingCards, addedCards, existingGraph, sourcesById = null, tags = [] }) {
+  const byId = new Map();
+  const addedCardIds = [];
+  for (const card of existingCards) if (!byId.has(card.id)) byId.set(card.id, card);
+  for (const card of addedCards) {
+    if (byId.has(card.id)) continue;
+    byId.set(card.id, card);
+    addedCardIds.push(card.id);
+  }
+  return { ...assembleGraph({ outline, cards: [...byId.values()], rawGraph: existingGraph, sourcesById, tags }, true), addedCardIds };
+}

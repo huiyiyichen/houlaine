@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>后来呢 · 去见走过这条路的人</title>
+  <link rel="icon" href="assets/kanshan/wave-still.webp" type="image/webp">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="terrain" aria-hidden="true"></div>
+  <a class="skip" href="#app">跳到正文</a>
+
+  <header class="top">
+    <button class="brand" type="button" data-go="home" aria-label="回到首页">后来呢</button>
+    <nav class="steps" aria-label="进度" id="steps"></nav>
+  </header>
+
+  <main id="app" tabindex="-1"></main>
+
+  <footer class="foot">
+    <p>经历来自知乎开放平台。每一段原话都可以回到出处。</p>
+    <p>刘看山形象来自知乎黑客松官方素材包，仅用于本次参赛作品。</p>
+  </footer>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
