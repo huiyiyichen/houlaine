@@ -144,6 +144,7 @@ describe("走一遍：主路", () => {
     const model = buildModel(journey);
     assert.deepEqual(trunkCards(model), { a: ["a1", "a2"], b: ["b1", "b2"] });
     assert.deepEqual(mainStages(model, journey)[0].lanes.a.cardIds, ["a2", "a1"]);
+    journey.cards.find((item) => item.id === "a1").concerns = [{ key: "advisor", quote: "a1 又说了一句。" }];
     const view = newWalkView();
     const before = cardsOn(render(journey, view).page);
     assert.deepEqual(before, ["a2", "a1", "b1", "b2"]);
