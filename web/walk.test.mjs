@@ -1,0 +1,451 @@
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+import { cardParagraphs, sentences, voiceHtml } from "./cards.js";
+import { buildModel, concernsFromAnswers } from "./tree.js";
+import {
+  branchLevels, closeLater, hiddenLit, laterState, mainStages, miniMapSvg, newWalkView, openLater, roadEndHtml,
+  showCard, trunkCards, visibleCards, walkContext, walkHtml
+} from "./walk.js";
+
+/* ---------------- 把拼出来的页面读回成树，按页面上看得到的东西来验 ---------------- */
+
+const VOID = new Set(["img", "br", "input", "meta", "link"]);
+const unescape = (text) => text.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&");
+
+function parse(html) {
+  const root = { tag: "root", attrs: {}, children: [], parent: null };
+  let node = root;
+  for (const [, close, tag, rawAttrs, selfClose, text] of html.matchAll(/<(\/?)([a-zA-Z][\w-]*)((?:\s+[\w:-]+(?:="[^"]*")?)*)\s*(\/?)>|([^<]+)/g)) {
+    if (text !== undefined) {
+      node.children.push({ text: unescape(text) });
+      continue;
+    }
+    if (close) {
+      assert.equal(node.tag, tag, `标签没配对：</${tag}> 碰上了 <${node.tag}>`);
+      node = node.parent;
+      continue;
+    }
+    const attrs = {};
+    for (const [, name, value] of rawAttrs.matchAll(/([\w:-]+)(?:="([^"]*)")?/g)) attrs[name] = unescape(value ?? "");
+    const child = { tag, attrs, children: [], parent: node };
+    node.children.push(child);
+    if (!selfClose && !VOID.has(tag)) node = child;
+  }
+  assert.equal(node, root, "有标签没关上");
+  return root;
+}
+
+const classes = (node) => (node.attrs?.class ?? "").split(/\s+/);
+const walkNodes = (node, visit) => {
+  for (const child of node.children ?? []) {
+    if (child.tag) {
+      visit(child);
+      walkNodes(child, visit);
+    }
+  }
+};
+const all = (node, test) => {
+  const found = [];
+  walkNodes(node, (child) => { if (test(child)) found.push(child); });
+  return found;
+};
+const byClass = (node, name) => all(node, (child) => classes(child).includes(name));
+const text = (node) => node.text ?? (node.children ?? []).map(text).join("");
+const inside = (node, name) => {
+  for (let current = node.parent; current; current = current.parent) if (classes(current).includes(name)) return true;
+  return false;
+};
+// 卡上原话区里排出来的字（不算“后来”“提到「X」”这些小标签）
+const words = (article) => byClass(article, "q-words").map((span) =>
+  span.children.filter((child) => !classes(child).includes("q-tag")).map(text).join(""));
+
+/* ---------------- 样例 ---------------- */
+
+const card = (id, path, extra = {}) => ({
+  id, path, author: `人${id}`, role: "", text: `${id} 先说了一句。${id} 又说了一句。`, event: { quote: `${id} 先说了一句。` },
+  later: null, concerns: [], votes: 1, year: 2024, stage: 0, url: "https://www.zhihu.com/question/1/answer/2", ...extra
+});
+const withLater = (id, path, extra) => card(id, path, { later: { quote: `${id} 又说了一句。` }, ...extra });
+const pin = (id, path, cardIds, parent = { type: "trunk" }) => ({ id, path, label: `岔口${id}`, labelByAI: true, parent, cardIds });
+const after = (cardId) => ({ type: "later", cardId });
+
+// a 路：a1、a2 在主路上；a1 下面有 a3、a4；a3 下面有 a5；a4 下面有 a6。a2 下面有 a7。
+const sample = () => ({
+  id: "t", title: "读博还是工作", paths: { a: { name: "读博" }, b: { name: "去工作" } },
+  stages: [{ id: 0, name: "第一年", narration: "旁白一。" }, { id: 1, name: "第二年", narration: "旁白二。" }, { id: 2, name: "第三年", narration: "" }],
+  gaps: [{ path: "b", stage: 1 }],
+  concerns: [{ key: "money", label: "钱" }, { key: "advisor", label: "导师" }],
+  cards: [
+    withLater("a1", "a", { votes: 3 }), withLater("a2", "a", { votes: 9 }),
+    withLater("a3", "a", { votes: 5, stage: 1 }), withLater("a4", "a", { votes: 7, stage: 1 }),
+    card("a5", "a", { stage: 2, concerns: [{ key: "advisor", quote: "a5 又说了一句。" }] }),
+    card("a6", "a", { stage: 2, concerns: [{ key: "advisor", quote: "a6 又说了一句。" }] }),
+    withLater("a7", "a", { stage: 1 }),
+    card("b1", "b", { concerns: [{ key: "advisor", quote: "b1 又说了一句。" }] }), withLater("b2", "b", { laterSearch: "none" })
+  ],
+  tree: {
+    pins: [
+      pin("p1", "a", ["a1", "a2"]), pin("p2", "a", ["a3", "a4"], after("a1")), pin("p5", "a", ["a5"], after("a3")),
+      pin("p6", "a", ["a6"], after("a4")), pin("p7", "a", ["a7"], after("a2")), pin("q1", "b", ["b1", "b2"])
+    ],
+    switches: []
+  },
+  map: { regrets: [] }
+});
+
+async function phdJourney() {
+  const [{ applyPhdFixture }, { loadPrepared }, { plainExcerpt }, { readFileSync }] = await Promise.all([
+    import("../scripts/dev/tree-spec-phd.mjs"), import("../server/prepared.js"), import("../server/verify.js"), import("node:fs")
+  ]);
+  const cache = JSON.parse(readFileSync(new URL("../cache/crossroads/phd.json", import.meta.url), "utf8"));
+  const excerpts = new Map(cache.sources.map((s) => [String(s.Url).split("?")[0], plainExcerpt(s.ContentText)]));
+  const { prepared } = await loadPrepared();
+  return applyPhdFixture(prepared.get("phd"), excerpts);
+}
+
+const render = (journey, view, { pathShown = "a", userNodes = [] } = {}) => {
+  const model = buildModel(journey, userNodes);
+  return { model, page: parse(walkHtml(walkContext({ journey, model, view, now: 2026, pathShown }), { heading: journey.title, walkerSrc: "x.gif" })) };
+};
+const stagesOf = (page) => all(page, (node) => node.attrs.id === "stages")[0];
+const cardsOn = (page) => all(page, (node) => node.attrs["data-card"] !== undefined).map((node) => node.attrs["data-card"]);
+const article = (page, id) => all(page, (node) => node.attrs["data-card"] === id)[0];
+const stopOf = (page, id) => article(page, id).parent;
+const buttons = (node, attr) => all(node, (child) => child.tag === "button" && child.attrs[attr] !== undefined);
+
+// 把页面上能点的“后来呢？”都点一遍，走到过的每一种开合都交给 visit
+function everyState(journey, visit) {
+  const model = buildModel(journey);
+  const copy = (view) => ({ ...newWalkView(), open: { ...view.open }, pick: new Map(view.pick) });
+  const signature = (view) => JSON.stringify([view.open, [...view.pick].sort()]);
+  const queue = [newWalkView()];
+  const seen = new Set([signature(queue[0])]);
+  while (queue.length) {
+    const view = queue.shift();
+    visit(view, model);
+    for (const id of visibleCards(model, view)) {
+      const state = laterState(model, view, id);
+      if (state !== "closed" && state !== "open") continue;
+      const next = copy(view);
+      if (state === "closed") openLater(next, model, id);
+      else closeLater(next, model, id);
+      if (!seen.has(signature(next))) {
+        seen.add(signature(next));
+        queue.push(next);
+      }
+    }
+  }
+  return seen.size;
+}
+
+describe("走一遍：主路", () => {
+  test("主路只放主干图钉里的人；同一段同一条路按赞同数排，开关不改顺序", () => {
+    const journey = sample();
+    const model = buildModel(journey);
+    assert.deepEqual(trunkCards(model), { a: ["a1", "a2"], b: ["b1", "b2"] });
+    assert.deepEqual(mainStages(model, journey)[0].lanes.a.cardIds, ["a2", "a1"]);
+    const view = newWalkView();
+    const before = cardsOn(render(journey, view).page);
+    assert.deepEqual(before, ["a2", "a1", "b1", "b2"]);
+    view.concernsOn.add("advisor");
+    assert.deepEqual(cardsOn(render(journey, view).page), before);
+  });
+
+  test("只有支路里有人的阶段：不放空白卡；主路什么都没有也没有空白卡的阶段不显示", () => {
+    const journey = sample();
+    const model = buildModel(journey);
+    // 第二年：a 路只有支路里有人，b 路是 gaps 里列出的空白；第三年两边主路都没人
+    const stages = mainStages(model, journey);
+    assert.deepEqual(stages.map((entry) => entry.stage.id), [0, 1]);
+    assert.equal(stages[1].lanes.a.gap, false);
+    assert.equal(stages[1].lanes.b.gap, true);
+    const { page } = render(journey, newWalkView());
+    const second = all(page, (node) => node.attrs.id === "stage-1")[0];
+    assert.equal(byClass(second, "gap-card").length, 1);
+    assert.equal(second.attrs["data-only"], "b");
+  });
+
+  test("不点任何东西，主路上每个人的原话全文都排在页面上", async () => {
+    const journey = await phdJourney();
+    const { model, page } = render(journey, newWalkView());
+    const trunk = [...trunkCards(model).a, ...trunkCards(model).b];
+    assert.ok(trunk.length >= 8);
+    for (const id of trunk) {
+      assert.ok(words(article(page, id)).includes(model.cards.get(id).text), `${id} 的原话没有整段排出来`);
+    }
+    assert.deepEqual([...cardsOn(page)].sort(), [...trunk].sort(), "没点开的支路不该排在页面上");
+  });
+});
+
+describe("走一遍：支路", () => {
+  test("怎么开合，页面上每个人最多一处，一张卡里同一句话不出现两次", async () => {
+    const journey = await phdJourney();
+    const states = everyState(journey, (view, model) => {
+      for (const decorated of [false, true]) {
+        view.concernsOn = new Set(decorated ? model.concerns.map(({ key }) => key) : []);
+        view.context = new Set(decorated ? model.cards.keys() : []);
+        const { page } = render(journey, view);
+        const ids = cardsOn(page);
+        assert.equal(new Set(ids).size, ids.length, `有人出现了两次：${ids}`);
+        for (const id of ids) {
+          const paragraphs = words(article(page, id));
+          const parts = paragraphs.flatMap((paragraph, at) => sentences(paragraph).map((sentence) => ({ sentence, at })));
+          for (const { sentence, at } of parts) {
+            if (sentence.length < 6) continue;
+            const elsewhere = paragraphs.some((paragraph, other) => other !== at && paragraph.includes(sentence));
+            assert.ok(!elsewhere, `${id} 里这句话出现了两次：${sentence}`);
+          }
+        }
+      }
+      view.concernsOn = new Set();
+      view.context = new Set();
+    });
+    assert.ok(states > 5, `只走到 ${states} 种开合`);
+  });
+
+  test("一张卡里互相包含的引文只排一次，正文里没有的才单独成段", () => {
+    const quoteCard = {
+      id: "x", text: "我退学了。后来进了公司。", event: { quote: "我退学了。" }, later: { quote: "后来进了公司。三年后升了职。" },
+      concerns: [], contextBefore: "", contextAfter: ""
+    };
+    const hits = [{ key: "money", label: "钱", quote: "三年后升了职。" }];
+    const paragraphs = cardParagraphs(quoteCard, { branch: true, hits });
+    assert.deepEqual(paragraphs.map((p) => [p.kind, p.label, p.text]),
+      [["text", "", "我退学了。后来进了公司。"], ["extra", "后来", "三年后升了职。"]]);
+    // 就地标出：走到这一步和后来标在正文里，开关划在单独那段上
+    assert.deepEqual(paragraphs[0].tags.map((tag) => tag.text), ["走到这一步", "后来"]);
+    assert.deepEqual(paragraphs[1].tags.map((tag) => tag.text), ["提到「钱」"]);
+    assert.deepEqual(cardParagraphs(quoteCard, { branch: false })[0].tags.map((tag) => tag.text), ["后来"]);
+  });
+
+  test("每条主路只开一条支路，支路里每层只往下接一个人，收起过的再打开保持原样", () => {
+    const journey = sample();
+    const model = buildModel(journey);
+    const view = newWalkView();
+    openLater(view, model, "a1");
+    openLater(view, model, "a3");
+    assert.deepEqual(cardsOn(render(journey, view).page), ["a2", "a1", "a4", "a3", "a5", "b1", "b2"]);
+    // 同一层换一个人接：原来往下的部分收起
+    openLater(view, model, "a4");
+    let shown = cardsOn(render(journey, view).page);
+    assert.ok(shown.includes("a6") && !shown.includes("a5"));
+    assert.equal(branchLevels(model, view, "a1").length, 2);
+    // 同一条主路开另一条支路：原来那条整条收起
+    openLater(view, model, "a2");
+    const page = render(journey, view).page;
+    assert.deepEqual(cardsOn(page), ["a2", "a7", "a1", "b1", "b2"]);
+    assert.equal(byClass(page, "branch").length, 1);
+    // 再打开第一条：还接在 a4 上
+    openLater(view, model, "a1");
+    shown = cardsOn(render(journey, view).page);
+    assert.ok(shown.includes("a6") && !shown.includes("a7"));
+  });
+
+  test("往下接的人排在这一层最后，下一层的路牌紧跟在它后面", () => {
+    const journey = sample();
+    const view = newWalkView();
+    openLater(view, buildModel(journey), "a1");
+    openLater(view, buildModel(journey), "a4");
+    const branch = byClass(render(journey, view).page, "branch")[0];
+    const order = branch.children.filter((child) => child.tag).map((child) =>
+      child.attrs["data-sign"] ?? all(child, (node) => node.attrs["data-card"] !== undefined)[0].attrs["data-card"]);
+    assert.deepEqual(order, ["p2", "a3", "a4", "p6", "a6"]);
+  });
+
+  test("支路只缩进一层：更深的层接在同一条支路里；路牌标看山归纳", () => {
+    const journey = sample();
+    const model = buildModel(journey);
+    const view = newWalkView();
+    openLater(view, model, "a1");
+    openLater(view, model, "a3");
+    const { page } = render(journey, view);
+    for (const branch of byClass(page, "branch")) assert.ok(!inside(branch, "branch"), "支路里又套了一层缩进");
+    const second = stopOf(page, "a3");
+    const third = stopOf(page, "a5");
+    assert.equal(second.parent, third.parent, "第 2 层和第 3 层的卡不在同一层容器里，宽度会不一样");
+    for (const sign of byClass(page, "sign")) assert.match(text(sign), /看山归纳/);
+  });
+
+  test("“后来呢？”单独成按钮；接不下去时写明原因，并能自己来说", () => {
+    const journey = sample();
+    const model = buildModel(journey);
+    const { page } = render(journey, newWalkView());
+    const next = (id) => byClass(stopOf(page, id), "voice-next")[0];
+    assert.equal(byClass(next("a1"), "later-btn")[0].attrs["aria-expanded"], "false");
+    assert.equal(byClass(article(page, "a1"), "later-btn").length, 0);
+    assert.match(text(next("b1")), /这段摘要里还没核对出后来/);
+    assert.match(text(next("b2")), /还没找到走到这一步的人/);
+    for (const id of ["b1", "b2"]) {
+      assert.equal(buttons(next(id), "data-bud").length, 1);
+      assert.equal(byClass(next(id), "later-btn").length, 0);
+    }
+    assert.equal(laterState(model, newWalkView(), "a5"), "no-later");
+  });
+
+  test("主路上不放“再找几个”，支路的路牌下才有", () => {
+    const journey = sample();
+    const view = newWalkView();
+    assert.equal(buttons(render(journey, view).page, "data-more").length, 0);
+    openLater(view, buildModel(journey), "a1");
+    const more = buttons(render(journey, view).page, "data-more");
+    assert.deepEqual(more.map((node) => node.attrs["data-more"]), ["p2"]);
+    assert.ok(inside(more[0], "branch-sign"));
+  });
+});
+
+describe("走一遍：经历卡", () => {
+  test("底部只有年份、原话已核对、看原回答；五年以上提醒", () => {
+    const model = buildModel(sample());
+    const foot = (data) => byClass(parse(voiceHtml(model, data, { now: 2026 })), "voice-foot")[0].children.map(text);
+    assert.deepEqual(foot(model.cards.get("a1")), ["更新于 2024 年", "原话已核对", "看原回答"]);
+    assert.equal(foot({ ...model.cards.get("a1"), year: 2020 })[0], "更新于 2020 年，情况可能变了");
+  });
+
+  test("换过路的人名字旁写出从哪条换到哪条", () => {
+    const journey = sample();
+    journey.cards[0].transition = { from: "b", to: "a", summary: "回来读博。" };
+    journey.tree.switches = [{ cardId: "a1" }];
+    const { page } = render(journey, newWalkView());
+    assert.equal(text(byClass(article(page, "a1"), "voice-trans")[0]), "中途换了路：去工作 → 读博");
+    assert.equal(byClass(article(page, "a2"), "voice-trans").length, 0);
+  });
+
+  test("旁白原样上屏并标明是 AI 写的", () => {
+    const journey = sample();
+    journey.stages[0].narration = "很长的旁白。".repeat(30);
+    const bubble = byClass(render(journey, newWalkView()).page, "bubble")[0];
+    assert.equal(text(bubble), `${journey.stages[0].narration}看山的旁白，由 AI 写成`);
+  });
+});
+
+describe("走一遍：在意什么", () => {
+  test("命中的卡亮起、划出那一句，其他变淡；另一条路提到同一件事才给对照", () => {
+    const journey = sample();
+    journey.cards.find((item) => item.id === "a1").concerns = [{ key: "advisor", quote: "a1 又说了一句。" }];
+    const view = newWalkView();
+    view.concernsOn.add("advisor");
+    const { page } = render(journey, view);
+    assert.ok(classes(article(page, "a1")).includes("lit"));
+    assert.ok(classes(article(page, "a2")).includes("dim"));
+    assert.equal(text(byClass(article(page, "a1"), "m-concern").find((node) => node.tag === "mark")), "a1 又说了一句。");
+    assert.equal(buttons(stopOf(page, "a1"), "data-compare").length, 1);
+    assert.equal(buttons(stopOf(page, "a2"), "data-compare").length, 0);
+    journey.cards.find((item) => item.id === "b1").concerns = [];
+    assert.equal(buttons(render(journey, view).page, "data-compare").length, 0);
+  });
+
+  test("藏在支路里的人记在它挂着的卡上，点过去就把支路开到那个人", () => {
+    const journey = sample();
+    const model = buildModel(journey);
+    const view = newWalkView();
+    view.concernsOn.add("advisor");
+    let { page } = render(journey, view);
+    let prompt = byClass(stopOf(page, "a1"), "next-hidden")[0];
+    assert.equal(text(prompt), "支路里还有 2 个提到「导师」的人");
+    const target = prompt.attrs["data-goto"];
+    showCard(view, model, target);
+    ({ page } = render(journey, view));
+    assert.ok(cardsOn(page).includes(target));
+    // 另一个藏在同层另一个人下面，提示跟着挪到离它最近的那张卡上
+    const other = target === "a5" ? "a4" : "a3";
+    assert.equal(text(byClass(stopOf(page, other), "next-hidden")[0]), "支路里还有 1 个提到「导师」的人");
+    assert.equal(byClass(stopOf(page, "a1"), "next-hidden").length, 0);
+    view.concernsOn.clear();
+    assert.equal(hiddenLit(model, view).size, 0);
+  });
+
+  test("追问回答只打开能点亮人的开关；打开开关不自动展开支路", () => {
+    const journey = sample();
+    journey.concerns.push({ key: "city", label: "城市" });
+    const model = buildModel(journey);
+    assert.deepEqual(concernsFromAnswers(model, ["导师", "城市", ""]), ["advisor"]);
+    const view = newWalkView();
+    concernsFromAnswers(model, ["导师"]).forEach((key) => view.concernsOn.add(key));
+    assert.deepEqual(view.open, { a: null, b: null });
+  });
+});
+
+describe("走一遍：你写的那一段和小地图", () => {
+  const mine = (extra) => ({ id: "m1", path: "a", paragraphs: ["我自己的后来。"], publishHref: "", ...extra });
+
+  test("从某个人那里进来写的，长在那张卡下面（支路里就开到那里），中间隔一块路牌", () => {
+    const journey = sample();
+    const view = newWalkView();
+    const model = buildModel(journey, [mine({ afterCardId: "a5", pinId: "p5" })]);
+    showCard(view, model, "a5");
+    const { page } = render(journey, view, { userNodes: [mine({ afterCardId: "a5", pinId: "p5" })] });
+    const stop = byClass(page, "mine-stop")[0];
+    const siblings = stop.parent.children.filter((child) => child.tag);
+    assert.equal(siblings[siblings.indexOf(stop) - 1], stopOf(page, "a5"));
+    assert.equal(byClass(stop, "mine-sign").length, 1);
+    assert.equal(text(byClass(stop, "mine-stamp")[0]), "你");
+  });
+
+  test("从空白卡进来写的，顶掉那张空白卡", () => {
+    const journey = sample();
+    const { page } = render(journey, newWalkView(), { userNodes: [mine({ path: "b", afterCardId: null, stage: 1, pinId: "q1" })] });
+    const second = all(page, (node) => node.attrs.id === "stage-1")[0];
+    assert.equal(byClass(second, "gap-card").length, 0);
+    assert.equal(byClass(second, "mine").length, 1);
+  });
+
+  test("小地图画着整棵树，只有走过和展开过的部分上色；开一条支路对应部分亮起", () => {
+    const journey = sample();
+    const model = buildModel(journey);
+    const view = newWalkView();
+    const marks = (reached) => {
+      const svg = parse(miniMapSvg(model, journey, view, reached));
+      const dots = byClass(svg, "mm-dot");
+      return { all: dots.map((dot) => dot.attrs["data-mm"]).sort(), on: dots.filter((dot) => classes(dot).includes("on")).map((dot) => dot.attrs["data-mm"]).sort() };
+    };
+    assert.deepEqual(marks(new Set()).all, ["a1", "a2", "a3", "a4", "a5", "a6", "a7", "b1", "b2"]);
+    assert.deepEqual(marks(new Set()).on, []);
+    assert.deepEqual(marks(new Set(["a2"])).on, ["a2"]);
+    openLater(view, model, "a1");
+    assert.deepEqual(marks(new Set(["a2"])).on, ["a2", "a3", "a4"]);
+  });
+});
+
+describe("路尽头", () => {
+  const ended = (journey) => parse(roadEndHtml(buildModel(journey), journey, 2026));
+
+  test("有人后悔吗：标明由 AI 写成、不加引号，依据点得到人；没有依据的不放", () => {
+    const journey = sample();
+    journey.map.regrets = [
+      { path: "a", text: "有人后悔没早点看导师。", from: ["a5"] },
+      { path: "b", text: "这条没有依据。", from: ["nobody"] }
+    ];
+    const block = byClass(ended(journey), "end-regrets")[0];
+    assert.match(text(block), /由 AI 写成/);
+    assert.doesNotMatch(text(block), /[“”「」]|这条没有依据/);
+    assert.deepEqual(buttons(block, "data-goto").map((node) => node.attrs["data-goto"]), ["a5"]);
+    assert.equal(all(block, (node) => node.tag === "blockquote").length, 0);
+    journey.map.regrets = [];
+    assert.equal(byClass(ended(journey), "end-regrets").length, 0);
+  });
+
+  test("换了路的人：路名、AI 整理的一句、依据的人；整句原话有才放", () => {
+    const journey = sample();
+    journey.cards[0].transition = { from: "b", to: "a", summary: "从公司回来读博。" };
+    journey.cards[1].transition = { from: "a", to: "b", summary: "读着读着去工作了。", evidence: "我决定不读了，去上班。" };
+    journey.tree.switches = [{ cardId: "a1" }, { cardId: "a2" }];
+    const items = all(byClass(ended(journey), "end-turns")[0], (node) => node.tag === "li");
+    assert.equal(items.length, 2);
+    assert.match(text(items[0]), /去工作.*读博.*从公司回来读博。由 AI 从原文中整理/s);
+    assert.deepEqual(buttons(items[0], "data-goto").map((node) => node.attrs["data-goto"]), ["a1"]);
+    assert.equal(all(items[0], (node) => node.tag === "blockquote").length, 0);
+    assert.equal(text(all(items[1], (node) => node.tag === "blockquote")[0]), "我决定不读了，去上班。");
+  });
+
+  test("顺序是样本说明、后悔、换路、轮到你；不放带路和圆桌的占位", () => {
+    const journey = sample();
+    journey.map.regrets = [{ path: "a", text: "有人后悔。", from: ["a1"] }];
+    journey.cards[0].transition = { from: "b", to: "a", summary: "回来读博。" };
+    journey.tree.switches = [{ cardId: "a1" }];
+    const section = byClass(ended(journey), "road-end")[0];
+    assert.deepEqual(section.children.filter((child) => child.tag).map((child) => classes(child)[0]),
+      ["sample", "end-regrets", "end-turns", "end-cta"]);
+    assert.doesNotMatch(text(section), /圆桌|带路/);
+    assert.match(text(byClass(section, "sample")[0]), /一共 9 段知乎经历：读博 7 段，去工作 2 段/);
+  });
+});
