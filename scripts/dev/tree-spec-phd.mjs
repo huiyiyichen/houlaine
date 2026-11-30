@@ -5,18 +5,23 @@
 const PUNCT = /[。！？!?…；;~～]/u;
 const SPACE = /\s/u;
 
-// 空白左边是句末标点时算句界；左边是汉字（否定字除外）或右引号括号时，右边还不能是英文字母数字。
+// 空白左边是句末标点或分隔线时算句界；左边是汉字或右引号括号时，紧挨的 3 个字里不能有否定字，右边也不能是英文字母或数字。
+// 同一种分隔符号连续 3 个以上就是分隔线，分隔线之后算新句子。
+const SEPARATOR_RUN = /([-=_*·—－])\1\1$/u;
+
 function boundaryAt(text, i) {
   const ch = text[i] ?? "";
   if (PUNCT.test(ch)) return true;
+  if (SEPARATOR_RUN.test(text.slice(0, i + 1))) return true;
   if (!SPACE.test(ch)) return false;
   let l = i - 1;
   while (l >= 0 && SPACE.test(text[l])) l--;
   let r = i + 1;
   while (r < text.length && SPACE.test(text[r])) r++;
   const left = text[l] ?? "";
-  if (PUNCT.test(left)) return true;
-  const leftOk = (/\p{Script=Han}/u.test(left) && !/[不没未别无非勿莫]/u.test(left)) || /[”’」』）)】》]/u.test(left);
+  if (PUNCT.test(left) || SEPARATOR_RUN.test(text.slice(0, l + 1))) return true;
+  const near = text.slice(0, l + 1).slice(-3);
+  const leftOk = (/\p{Script=Han}/u.test(left) || /[”’」』）)】》]/u.test(left)) && !/[不没未别无非勿莫]/u.test(near);
   return leftOk && !/[A-Za-z0-9]/.test(text[r] ?? "");
 }
 

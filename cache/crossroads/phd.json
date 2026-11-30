@@ -185,7 +185,6 @@
       "contextBefore": "2026.8.12 读博，真是身体与心理的双重考验。",
       "contextAfter": "去当公务员也挺好。",
       "transition": null,
-      "outcome": "regret",
       "conditions": {
         "cond_money": {
           "weight": 0.85,
@@ -245,7 +244,6 @@
       "contextBefore": "可随之而来的是学业的压力，昨天汇报被骂了，可能对别人来说不算严重，但是对于情绪敏感，基于毕业的我来说还是很崩溃的。",
       "contextAfter": "近一年发现，每一位读博士的学生都很痛苦，没人能理解彼此的痛苦，所以博士是一个孤独的群体。",
       "transition": null,
-      "outcome": "regret",
       "conditions": {
         "cond_fit": {
           "weight": 0.85,
@@ -298,7 +296,6 @@
       },
       "contextBefore": "但是谁知道出道即巅峰，在此之后我就再也发不出来论文了，半天搞出来一篇都是被各个会议挨个拒。",
       "contextAfter": "人工智能博士早就卷起来了。",
-      "outcome": "switched",
       "conditions": {
         "cond_money": {
           "weight": 0.65,
@@ -346,7 +343,6 @@
       },
       "contextBefore": "我的个人经历应该可以作为参考 2015年硕士入学，入学的时候想着要读博。",
       "contextAfter": "可以说，毕业没读博，工作读博这些经历我都占上了。",
-      "outcome": "switched",
       "conditions": {
         "cond_advisor": {
           "weight": 0.65,
@@ -383,7 +379,6 @@
       "contextBefore": "那种无力感，像一根针，扎在我所谓理想的泡沫上。",
       "contextAfter": "那一夜我尝试了医院所有的退烧方法，体温纹丝不动，而躺在病床上的我竟然异常清醒，不是豁达，而是在心里反复计算着审稿意见的截止日期。",
       "transition": null,
-      "outcome": "struggle",
       "conditions": {
         "cond_advisor": {
           "weight": 0.65,
@@ -425,7 +420,6 @@
       "contextBefore": "反正我延毕怪不到我博导头上，或者说要不是我博导，我估计也不可能只延毕一年半。",
       "contextAfter": "这一过程中，我博导都亲自上手帮我改代码改文章好几次。",
       "transition": null,
-      "outcome": "steady",
       "conditions": {
         "cond_advisor": {
           "weight": 0.85,
@@ -466,7 +460,6 @@
       "contextBefore": "可惜，稻草救不了我的命，只是给我判了死缓罢了，让我在得救的幻觉中一点一点沉下去。",
       "contextAfter": "自己陷在泥潭里，出不去，更怕陷下去淹死。",
       "transition": null,
-      "outcome": "steady",
       "conditions": {
         "cond_advisor": {
           "weight": 0.65,
@@ -498,7 +491,6 @@
       "contextBefore": "如果当年选择继续硕博连读，如今可能是一名博士毕业了（我所在的学校硕博连读最多七年必须毕业）……",
       "contextAfter": "在我放弃读博之前我就预想过接下来的路会很难走，当我一次次求职失败，当我看着自己的简历被扔到一边，当我不得不去从事与本专业毫不相干的销售行业、保险行业，此时的硕士学历显得尤为刺眼，我甚至不想让它出现在简历上。",
       "transition": null,
-      "outcome": "steady",
       "conditions": {
         "cond_fit": {
           "weight": 0.85,
@@ -530,7 +522,6 @@
       "contextBefore": "只是想想再读个博士，毕业起码30岁起步，还没成家立业，对于出身农村的我，没有任何倚仗，很难想象30岁的时候自己不仅没有给父母一个交代，连自己也没有。",
       "contextAfter": "再有，也是工作之后才发现自己其实还是很喜欢搞学术研究的，也比较擅长搞文字工作，但硕士研究生就成了一个高不成低不就的尴尬境地。",
       "transition": null,
-      "outcome": "regret",
       "conditions": {
         "cond_money": {
           "weight": 0.65,
@@ -567,7 +558,6 @@
       "contextBefore": "好好的一副牌被自己打烂了。",
       "contextAfter": "现在才觉得，工作之后才知道读书有多么好，好好的机会被自己浪费了。",
       "transition": null,
-      "outcome": "regret",
       "conditions": {
         "cond_advisor": {
           "weight": 0.85,
@@ -617,7 +607,6 @@
       },
       "contextBefore": "",
       "contextAfter": "原来可以不用收起自己所有的棱角，原来不用骂不还口打不还手。",
-      "outcome": "switched",
       "conditions": {
         "cond_advisor": {
           "weight": 0.85,
@@ -670,7 +659,6 @@
       "contextBefore": "比起早8晚6做工程，我还是喜欢自由支配时间做科研，喜欢硕士期间做科研的节奏，喜欢探索未知和解决新问题的成就感。",
       "contextAfter": "",
       "transition": null,
-      "outcome": "struggle",
       "conditions": {
         "cond_money": {
           "weight": 0.65,
@@ -732,7 +720,6 @@
       },
       "contextBefore": "",
       "contextAfter": "今天中午刚和几个和我差不多，职业生涯已经到头，就等着到时间就退休的同事打完气排球。",
-      "outcome": "switched",
       "conditions": {
         "cond_advisor": {
           "weight": 0.65,
@@ -778,7 +765,6 @@
       "contextBefore": "",
       "contextAfter": "而跟我同年毕业的硕士同学，当年考上了中肿的博士，今年毕业了，回了老家省会二线城市最强三甲医院，回去有人才引进费，有科研启动费，有租房补贴等，刚入职奖金是我的三倍，年终奖是我的三倍，年收入是我的三倍，而我干了三年多的总收入仅相当于他博士毕业一",
       "transition": null,
-      "outcome": "steady",
       "conditions": {
         "cond_money": {
           "weight": 0.85,
@@ -825,7 +811,6 @@
       "contextBefore": "",
       "contextAfter": "毕业之际，一方面耳濡目染地感觉搞高校青年教师压力巨大，科研风气也很不好，就业地方可能要看运气，又无法解决配偶工作问题（老婆不肯读研），另一方面对体制外的就业过于乐观，以为花个8-10年，应该挣个年收入20万不是难题，以为体制外的收入铁定可以",
       "transition": null,
-      "outcome": "regret",
       "conditions": {
         "cond_money": {
           "weight": 0.65,
@@ -1724,27 +1709,6 @@
       },
       {
         "layer": "card_to_outcome",
-        "source": "answer-98507822942",
-        "target": "steady",
-        "path": "a",
-        "weight": 1
-      },
-      {
-        "layer": "card_to_outcome",
-        "source": "answer-2099269123393983265",
-        "target": "steady",
-        "path": "a",
-        "weight": 1
-      },
-      {
-        "layer": "card_to_outcome",
-        "source": "article-265450867",
-        "target": "steady",
-        "path": "b",
-        "weight": 1
-      },
-      {
-        "layer": "card_to_outcome",
         "source": "answer-1452553288",
         "target": "regret",
         "path": "b",
@@ -1775,13 +1739,6 @@
         "layer": "card_to_outcome",
         "source": "answer-1972321391626940673",
         "target": "switched",
-        "path": "b",
-        "weight": 1
-      },
-      {
-        "layer": "card_to_outcome",
-        "source": "answer-5039888346",
-        "target": "steady",
         "path": "b",
         "weight": 1
       },
