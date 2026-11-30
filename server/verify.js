@@ -1,6 +1,8 @@
 const entities = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: "\u00a0" };
 const SENTENCE_PUNCTUATION = /[。！？!?…；;~～]/u;
 const WHITESPACE = /\s/u;
+const WORD_CHAR = /[\p{L}\p{N}]/u;
+const NEGATION = /[不没未别无非勿莫]/u;
 export const QUOTE_SEPARATOR = /([-=_*·—－])\1{2,}/u;
 
 export function plainExcerpt(value) {
@@ -20,7 +22,11 @@ export function plainExcerpt(value) {
 export function verifiedQuote(source, quote, minimum = 30) {
   const text = plainExcerpt(quote);
   if (Array.from(text).length < minimum || /<[^>]*>/.test(text) || QUOTE_SEPARATOR.test(text)) return null;
-  return plainExcerpt(source).includes(text) ? text : null;
+  const excerpt = plainExcerpt(source);
+  for (let start = excerpt.indexOf(text); start !== -1; start = excerpt.indexOf(text, start + 1)) {
+    if (!text || quoteEdgesAvoidSeparators(excerpt, start, start + text.length)) return text;
+  }
+  return null;
 }
 
 function separatorEndsAt(excerpt, index) {
@@ -31,21 +37,77 @@ function insideSeparator(excerpt, index) {
   return separatorEndsAt(excerpt, index) || separatorEndsAt(excerpt, index + 1) || separatorEndsAt(excerpt, index + 2);
 }
 
+function separatorStartAt(excerpt, index) {
+  if (!insideSeparator(excerpt, index)) return -1;
+  while (index > 0 && excerpt[index - 1] === excerpt[index]) index--;
+  return index;
+}
+
+function skipWhitespaceLeft(excerpt, index) {
+  while (index > 0 && WHITESPACE.test(excerpt[index - 1])) index--;
+  return index;
+}
+
+function skipWhitespaceRight(excerpt, index) {
+  while (index < excerpt.length && WHITESPACE.test(excerpt[index])) index++;
+  return index;
+}
+
+function charBefore(excerpt, end) {
+  return [...excerpt.slice(Math.max(0, end - 2), end)].at(-1) ?? "";
+}
+
+function hasRecentNegation(excerpt, end) {
+  let words = 0;
+  while (end > 0 && words < 3) {
+    const char = charBefore(excerpt, end);
+    end -= char.length;
+    if (!WORD_CHAR.test(char)) continue;
+    if (NEGATION.test(char)) return true;
+    words++;
+  }
+  return false;
+}
+
+function separatorIsBoundary(excerpt, start) {
+  const left = skipWhitespaceLeft(excerpt, start);
+  return left === 0 || SENTENCE_PUNCTUATION.test(excerpt[left - 1]) || !hasRecentNegation(excerpt, left);
+}
+
+export function cutsNegationAtWhitespace(excerpt, index) {
+  const left = skipWhitespaceLeft(excerpt, index);
+  if (left === skipWhitespaceRight(excerpt, index) || SENTENCE_PUNCTUATION.test(charBefore(excerpt, left))) return false;
+  const separator = separatorStartAt(excerpt, left - 1);
+  return (separator === -1 || !separatorIsBoundary(excerpt, separator)) && hasRecentNegation(excerpt, left);
+}
+
+function quoteEdgesAvoidSeparators(excerpt, start, end) {
+  if (insideSeparator(excerpt, start) || insideSeparator(excerpt, end - 1)) return false;
+  const before = separatorStartAt(excerpt, skipWhitespaceLeft(excerpt, start) - 1);
+  const after = separatorStartAt(excerpt, skipWhitespaceRight(excerpt, end));
+  return (before === -1 || separatorIsBoundary(excerpt, before)) &&
+    (after === -1 || separatorIsBoundary(excerpt, after));
+}
+
 function boundaryAt(excerpt, index) {
   const char = excerpt[index] ?? "";
-  if (SENTENCE_PUNCTUATION.test(char) || separatorEndsAt(excerpt, index)) return true;
+  if (SENTENCE_PUNCTUATION.test(char)) return true;
+  const separator = separatorStartAt(excerpt, index);
+  if (separator !== -1) return separatorIsBoundary(excerpt, separator);
   if (!WHITESPACE.test(char)) return false;
 
-  let left = index - 1;
-  let right = index + 1;
-  while (left >= 0 && WHITESPACE.test(excerpt[left])) left--;
-  while (right < excerpt.length && WHITESPACE.test(excerpt[right])) right++;
-  const previous = excerpt[left] ?? "";
-  const next = excerpt[right] ?? "";
-  if (SENTENCE_PUNCTUATION.test(previous) || separatorEndsAt(excerpt, left)) return true;
-  const near = excerpt.slice(Math.max(0, left - 2), left + 1);
+  const left = skipWhitespaceLeft(excerpt, index);
+  const right = skipWhitespaceRight(excerpt, index);
+  const previous = charBefore(excerpt, left);
+  if (SENTENCE_PUNCTUATION.test(previous)) return true;
+  const before = separatorStartAt(excerpt, left - 1);
+  const after = separatorStartAt(excerpt, right);
+  if (before !== -1 || after !== -1) {
+    return (before !== -1 && separatorIsBoundary(excerpt, before)) ||
+      (after !== -1 && separatorIsBoundary(excerpt, after));
+  }
   const leftOk = /[\p{Script=Han}”’」』）)】》]/u.test(previous);
-  return leftOk && !/[不没未别无非勿莫]/u.test(near) && !/[A-Za-z0-9]/u.test(next);
+  return leftOk && !hasRecentNegation(excerpt, left) && !/[A-Za-z0-9]/u.test(excerpt[right] ?? "");
 }
 
 function startsSentence(excerpt, start) {
@@ -85,10 +147,30 @@ export function sentenceCount(quote) {
   let start = 0;
   for (let end = 0; end <= quote.length; end++) {
     if (end !== quote.length && !boundaryAt(quote, end)) continue;
-    if (/[\p{L}\p{N}]/u.test(quote.slice(start, end))) count++;
+    if (WORD_CHAR.test(quote.slice(start, end))) count++;
     start = end + 1;
   }
   return count;
+}
+
+export function endsAtSentenceSeparator(excerpt, end) {
+  const next = skipWhitespaceRight(excerpt, end);
+  return separatorStartAt(excerpt, next) === next && separatorIsBoundary(excerpt, next);
+}
+
+export function quoteContextRange(excerpt, span) {
+  const range = { start: 0, end: excerpt.length, before: true, after: true };
+  for (const match of excerpt.matchAll(new RegExp(QUOTE_SEPARATOR, "gu"))) {
+    const start = match.index;
+    if (start >= span.end) {
+      range.end = start;
+      range.after = separatorIsBoundary(excerpt, start);
+      break;
+    }
+    range.start = start + match[0].length;
+    range.before = separatorIsBoundary(excerpt, start);
+  }
+  return range;
 }
 
 export function zhihuUrl(value, kind = "content") {

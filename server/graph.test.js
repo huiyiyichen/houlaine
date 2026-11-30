@@ -112,7 +112,7 @@ test("verifyDualTransition 分别对齐两端并兼容旧单段改道切片", ()
   const excerpt = `毕业时工作并不好找。 ${from}${to} 我在学校带了三届毕业班。`;
   const raw = { from: "留在大城市", to: "回老家", summary: "从上海的软件开发转到老家教书" };
   const explicit = verifyDualTransition({
-    ...raw, from_evidence: "我在上海做了四年的软件开发，", to_evidence: to
+    ...raw, from_evidence: "我在上海做了四年软件开发", to_evidence: to
   }, excerpt, outline);
   const legacy = verifyDualTransition({ ...raw, evidence: from + to }, excerpt, outline);
   for (const fitted of [explicit, legacy]) {
@@ -128,7 +128,37 @@ test("verifyDualTransition 分别对齐两端并兼容旧单段改道切片", ()
   assert.equal(verifyDualTransition({
     ...raw, evidence: from + to, from_evidence: from, to_evidence: "搬到冰岛以后我成为火山向导。"
   }, excerpt, outline), null);
+  assert.equal(verifyDualTransition({
+    ...raw, from_evidence: "我在上海做了四年的软件开发，", to_evidence: to
+  }, excerpt, outline), null);
   assert.equal(verifyDualTransition({ ...raw, to: raw.from, evidence: from + to }, excerpt, outline), null);
+});
+
+test("旧图谱条件和变数丢弃删掉否定词后才找到的次优证据", () => {
+  const text = "我读博第二年开始跟师兄一起写论文，当时每周需要交一篇阅读笔记。";
+  const negative = "我并不---信任这位导师，组里很多事情他都交给师兄师姐拿主意。";
+  const noRegret = "我到现在也没😅有 后悔读博，这个决定当时得到很多人的支持。";
+  const edited = negative.replace("---", "");
+  const input = card("lab", "a", 1, text, [], {
+    conditions: {
+      cond_导师: { weight: 0.97, evidence: edited },
+      cond_信任: { weight: 0.95, evidence: negative.split("---")[1] },
+      cond_后悔: { weight: 0.91, evidence: "后悔读博，这个决定当时得到很多人的支持。" },
+      cond_论文: { weight: 0.82, evidence: "我读博第二年开始跟师兄一起写论文当时每周需要交一篇阅读笔记" }
+    },
+    factors: [{ id: "fac_advisor_trust", label: "信任导师", evidence: edited }]
+  });
+  const customOutline = { ...outline, questions: [
+    { options: ["导师", "信任", "后悔", "论文"].map((tag) => ({ label: tag, tag })) }
+  ] };
+  const { cards: [result] } = buildGraph({
+    outline: customOutline, cards: [input], sourcesById: new Map([[input.id, text + negative + noRegret]])
+  });
+  assert.equal(result.conditions.cond_导师, undefined);
+  assert.equal(result.conditions.cond_信任, undefined);
+  assert.equal(result.conditions.cond_后悔, undefined);
+  assert.equal(result.factors.find(({ id }) => id === "fac_advisor_trust"), undefined);
+  assert.deepEqual(result.conditions.cond_论文, { weight: 0.82, evidence: text.slice(0, -1) });
 });
 
 test("mergeGraphPatch 稳定去重、保留原节点并长出一组可达的新边", async () => {

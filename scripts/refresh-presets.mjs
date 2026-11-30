@@ -7,6 +7,7 @@ import { alignQuote } from "../server/aligner.js";
 import { buildGraph, verifyDualTransition } from "../server/graph.js";
 import {
   assembleJourney,
+  cardQuoteContext,
   cleanModelQuote,
   hasAffirmativeRegret,
   isCleanSentenceBoundary,
@@ -18,7 +19,7 @@ import {
 import { createLlm } from "../server/llm.js";
 import { presets, stageNames } from "../server/presets.js";
 import { rankSources } from "../server/ranker.js";
-import { contentKey, plainExcerpt, verifiedQuote, zhihuUrl } from "../server/verify.js";
+import { contentKey, expandToSentence, plainExcerpt, verifiedQuote, zhihuUrl } from "../server/verify.js";
 import { createZhihu, normalizeSources } from "../server/zhihu.js";
 
 const projectRoot = fileURLToPath(new URL("..", import.meta.url));
@@ -240,29 +241,27 @@ export function sanitizeRawSource(item, { keepComments = false } = {}) {
 
 export function alignPresetQuote(contentText, candidate, recover = true) {
   const limits = { minimum: MIN_PRESET_QUOTE_LEN, maxLength: MAX_PRESET_QUOTE_LEN, expandSentence: false };
-  const cleaned = cleanModelQuote(plainExcerpt(candidate));
-  const aligned = alignQuote(contentText, candidate, limits);
-  if (!aligned || verifiedQuote(contentText, aligned.text, MIN_PRESET_QUOTE_LEN) !== aligned.text) return null;
-  if (aligned.method === "exact") return aligned;
-  if (!recover) return null;
-
-  // Approximate alignment locates the candidate. Admission allows punctuation and
-  // up to two omissions, so it cannot silently repair a changed claim or a stitch.
-  const characters = (text) => Array.from(text.replace(/[\p{P}\s]/gu, ""));
-  const draft = characters(cleaned);
-  const physical = characters(aligned.text);
-  const omissions = physical.length - draft.length;
-  if (omissions < 0 || omissions > 2) return null;
-  let index = 0;
-  for (const char of physical) if (char === draft[index]) index++;
-  if (index !== draft.length) return null;
+  let aligned = alignQuote(contentText, candidate, limits);
+  if (aligned?.score !== 1 || verifiedQuote(contentText, aligned.text, MIN_PRESET_QUOTE_LEN) !== aligned.text) return null;
+  if (!recover && aligned.method !== "exact") return null;
 
   // Fuzzy anchors ignore punctuation. Restore the adjacent terminator without
   // carrying an unrelated lead-in into a quote that starts mid-sentence.
   const excerpt = plainExcerpt(contentText);
-  const { start, end } = aligned.span;
-  const ending = /^[。！？.!?]+[”’」』）】》"']*/u.exec(excerpt.slice(end));
-  return ending ? alignQuote(contentText, excerpt.slice(start, end + ending[0].length), limits) ?? aligned : aligned;
+  if (aligned.method !== "exact") {
+    const { start, end } = aligned.span;
+    const ending = /^[。！？.!?]+[”’」』）】》"']*/u.exec(excerpt.slice(end));
+    if (ending) aligned = alignQuote(contentText, excerpt.slice(start, end + ending[0].length), limits) ?? aligned;
+  }
+  if (recover) {
+    const whole = expandToSentence(excerpt, aligned.text, aligned.span.start);
+    if (!whole) return null;
+    if (whole.quote !== aligned.text) {
+      aligned = alignQuote(contentText, whole.quote, limits);
+      if (aligned?.score !== 1 || aligned.text !== whole.quote || aligned.span.start !== whole.start) return null;
+    }
+  }
+  return { ...aligned, ...cardQuoteContext(excerpt, aligned) };
 }
 
 function presetTags(preset) {
@@ -543,7 +542,7 @@ function filterAndGroundCandidates(preset, rawByKey, extracted, verifiedMap, all
     const recovered = preferred ?? alignPresetQuote(raw.ContentText, item.quote, true);
     const quote = recovered?.text;
     if (!quote || isThirdPartyNarration(quote)) continue;
-    if (isIntroTeaserQuote(quote) || !isCleanSentenceBoundary(quote)) continue;
+    if (isIntroTeaserQuote(quote) || !isCleanSentenceBoundary(quote, excerpt, recovered.span.end)) continue;
     if (hasStageQuoteConflict(quote, review.stage)) continue;
 
     // Guarantee 100% round-trip compatibility with both normalizeSources/assembleJourney(strictQuality) and self-check.js.

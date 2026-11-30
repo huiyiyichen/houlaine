@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { test } from "node:test";
+import { alignPresetQuote } from "../scripts/refresh-presets.mjs";
 import { AppError, publicError } from "./errors.js";
 import {
   assembleJourney,
@@ -270,6 +271,53 @@ test("模型事件超过两句时用卡片原话，按照替换后的位置核�
     { id: "answer-9918", text: selected, event: { quote: selected }, later: { quote: later } },
     { id: "answer-9919", text: selected, event: { quote: selected }, later: null }
   ]);
+});
+
+test("分隔线前的原话可作卡片正文，后来从分隔线后取句", () => {
+  const quote = "我在大城市投了整整三个星期的简历，最后还是带着攒下的积蓄搬回了老家";
+  const later = "后来我在家附近找到了工作。";
+  const sources = normalizeSources([{ Url: "https://www.zhihu.com/answer/9854", ContentText: quote + "---" + later }]);
+  const assessment = { key: "answer:9854", is_first_person: true, path: "b", stage: 0,
+    quote, event: { quote }, later: { quote: later } };
+  const journey = assembleJourney(treeOutline, sources, [assessment], {}, [], undefined, { strictQuality: true });
+  assert.equal(journey.cards.length, 1);
+  assert.equal(journey.cards[0].text, quote);
+  assert.deepEqual(journey.cards[0].later, { quote: later });
+});
+
+test("补全含表情的否定句后仍保留卡片，原话和后悔结论不反义", () => {
+  const tail = "后悔读博，当时做这个决定时老师和家里都给了我很多支持。";
+  const quote = "我到现在也没😅有 " + tail;
+  const sources = normalizeSources([{ Url: "https://www.zhihu.com/answer/9856", ContentText: quote }]);
+  const { cards: [card] } = assembleJourney(treeOutline, sources, [
+    { key: "answer:9856", is_first_person: true, path: "a", stage: 0, quote: tail, event: { quote: tail } }
+  ]);
+  assert.ok(card);
+  assert.equal(card.text, quote);
+  assert.deepEqual(card.event, { quote });
+  assert.equal(card.outcome, null);
+});
+
+test("前后文超出 120 字时先按完整分隔线切开，保留紧邻引文的文字", () => {
+  const quote = "我在上海工作的第二年搬到单位旁边，晚上回家更早，也能按时吃饭了。";
+  const before = "乙".repeat(118);
+  const after = "甲".repeat(118);
+  const source = `上文---${before} ${quote} ${after}---后文。`;
+  const sources = normalizeSources([{ Url: "https://www.zhihu.com/answer/9855", ContentText: source }]);
+  const { cards: [card] } = assembleJourney(treeOutline, sources, [
+    { key: "answer:9855", is_first_person: true, path: "a", stage: 1, quote }
+  ]);
+  assert.ok(card);
+  assert.equal(card.contextBefore, before);
+  assert.equal(card.contextAfter, after);
+});
+
+test("预置刷新拒绝漏字候选，只接受可逐字核对的标点恢复", () => {
+  const source = "我刚入职的第二年并没有换部门，当时还在原来的项目组跟同事一起处理现场问题。";
+  assert.equal(alignPresetQuote(source, source.replace("没", "")), null);
+  assert.equal(alignPresetQuote(source, source.replace(/[，。]/gu, ""))?.text, source);
+  const beforeDivider = "我在大城市投了整整三个星期的简历，最后还是带着攒下的积蓄搬回了老家";
+  assert.equal(alignPresetQuote(beforeDivider + "---后来我在家附近找到了工作。", beforeDivider)?.text, beforeDivider);
 });
 
 test("每条路独立分组，陌生、重复和跨路 ID 或调用失败会使该路回到核对后阶段", async (t) => {

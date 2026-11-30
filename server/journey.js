@@ -5,7 +5,10 @@ import { stageNames, undatedStageName } from "./presets.js";
 import { rankSources } from "./ranker.js";
 import { boundaries, enforceRisk, screenRisk } from "./risk.js";
 import { buildTree, groupByStage } from "./tree.js";
-import { expandToSentence, plainExcerpt, QUOTE_SEPARATOR, sentenceCount, verifiedQuote, zhihuUrl } from "./verify.js";
+import {
+  cutsNegationAtWhitespace, endsAtSentenceSeparator, expandToSentence, plainExcerpt, QUOTE_SEPARATOR, quoteContextRange,
+  sentenceCount, verifiedQuote, zhihuUrl
+} from "./verify.js";
 import { normalizeSources } from "./zhihu.js";
 
 const UNDATED_STAGE = 4;
@@ -167,7 +170,7 @@ export function hasAffirmativeRegret(text) {
     for (const match of clause.matchAll(REGRET_TERM_RE)) {
       const before = clause.slice(Math.max(0, match.index - 12), match.index);
       const after = clause.slice(match.index + match[0].length);
-      if (REGRET_NEGATION_PREFIX_RE.test(before)) continue;
+      if (REGRET_NEGATION_PREFIX_RE.test(before) || cutsNegationAtWhitespace(clause, match.index)) continue;
       if (REGRET_QUESTION_AFTER_RE.test(after)) continue;
       return true;
     }
@@ -211,12 +214,12 @@ export function isIntroTeaserQuote(quote) {
   return INTRO_TEASER_TAIL_RE.test(quote.trim());
 }
 
-export function isCleanSentenceBoundary(quote) {
+export function isCleanSentenceBoundary(quote, excerpt, end) {
   if (typeof quote !== "string") return false;
   const trimmed = quote.trim();
   if (!trimmed) return false;
   if (UNCLEAN_QUOTE_HEAD_RE.test(trimmed)) return false;
-  return CLEAN_QUOTE_END_RE.test(trimmed);
+  return CLEAN_QUOTE_END_RE.test(trimmed) || (excerpt !== undefined && endsAtSentenceSeparator(excerpt, end));
 }
 
 function isWrappedByPair(text, open, close) {
@@ -855,7 +858,25 @@ function alignCardQuote(excerpt, quote, strictQuality, limits) {
 
   const expanded = alignQuote(excerpt, quote, limits);
   // 恢复标点和引号，同时保留原有的改字、拼接和半句拦截。
-  return expanded && quoteCharacters(expanded.text) === quoteCharacters(candidate) ? expanded : aligned;
+  return expanded?.score === 1 && quoteCharacters(expanded.text) === quoteCharacters(candidate) ? expanded : aligned;
+}
+
+export function cardQuoteContext(excerpt, aligned) {
+  const { text, span, contextBefore, contextAfter } = aligned;
+  if (!QUOTE_SEPARATOR.test(excerpt)) return { contextBefore, contextAfter };
+
+  // 限定在完整分隔线之间，再交给对齐器截取相邻上下文。
+  const range = quoteContextRange(excerpt, span);
+  const section = excerpt.slice(range.start, range.end);
+  const sectionStart = range.end - section.trimStart().length;
+  const local = alignQuote(section, text, { expandSentence: false });
+  if (local?.text !== text || sectionStart + local.span.start !== span.start) {
+    return { contextBefore: "", contextAfter: "" };
+  }
+  return {
+    contextBefore: range.before ? local.contextBefore : "",
+    contextAfter: range.after ? local.contextAfter : ""
+  };
 }
 
 function journeyConcerns(outline, tags) {
@@ -930,21 +951,22 @@ function collectVerifiedCards(
       funnel.dropped_no_story++;
       continue;
     }
+    const excerpt = plainExcerpt(source.excerpt);
     let aligned = alignCardQuote(source.excerpt, assessment.quote, strictQuality, quoteLimits);
-    if (!aligned || (strictQuality && !isCleanSentenceBoundary(aligned.text))) {
+    const whole = aligned && expandToSentence(excerpt, aligned.text, aligned.span.start);
+    if (!whole || (strictQuality && !isCleanSentenceBoundary(aligned.text, excerpt, whole.end))) {
       funnel.dropped_mismatch++;
       continue;
     }
-    const whole = expandToSentence(plainExcerpt(source.excerpt), aligned.text, aligned.span.start);
-    if (whole?.quote !== aligned.text) {
-      aligned = whole && alignQuote(source.excerpt, whole.quote, { ...quoteLimits, expandSentence: false });
-      if (!aligned || aligned.text !== whole.quote || aligned.span.start !== whole.start ||
-          (strictQuality && !isCleanSentenceBoundary(aligned.text))) {
+    if (whole.quote !== aligned.text) {
+      aligned = alignQuote(source.excerpt, whole.quote, { ...quoteLimits, expandSentence: false });
+      if (aligned?.score !== 1 || aligned.text !== whole.quote || aligned.span.start !== whole.start ||
+          (strictQuality && !isCleanSentenceBoundary(aligned.text, excerpt, aligned.span.end))) {
         funnel.dropped_mismatch++;
         continue;
       }
     }
-    const { text, span, contextBefore, contextAfter } = aligned;
+    const { text, span } = aligned;
     if (
       isThirdPartyNarration(text) ||
       isCommercialOrAdSource(source, text) ||
@@ -959,8 +981,7 @@ function collectVerifiedCards(
     const transition = verifyTransition(assessment.transition, source, outline);
     verifiedCards.push({
       id: source.key.replace(":", "-"), path, stage, text, span,
-      contextBefore: contextBefore.split(QUOTE_SEPARATOR).at(-1).trimStart(),
-      contextAfter: contextAfter.split(QUOTE_SEPARATOR)[0].trimEnd(),
+      ...cardQuoteContext(excerpt, aligned),
       role, author: source.author,
       votes: source.votes, year: source.year, url: source.url, tags: clippedTags,
       ...cardTreeFields(source.excerpt, assessment, aligned, concernDefs),

@@ -1,7 +1,7 @@
 import { alignEvidence } from "./aligner.js";
 import { hasAffirmativeRegret } from "./journey.js";
 import { stageNames, undatedStageName } from "./presets.js";
-import { plainExcerpt } from "./verify.js";
+import { cutsNegationAtWhitespace, plainExcerpt } from "./verify.js";
 
 export const OUTCOMES = [
   { id: "steady", label: "走顺/留下来" },
@@ -31,8 +31,14 @@ const list = (value) => Array.isArray(value) ? value : [];
 const round = (number) => Math.round(number * 1000) / 1000;
 const clamp = (number) => Math.max(0, Math.min(1, number));
 const usable = (text) => typeof text === "string" && /[\p{L}\p{N}]/u.test(text);
-const align = (excerpt, evidence, minimum = 4) =>
-  usable(evidence) ? alignEvidence(excerpt, evidence, { minimum, maxLength: 280 })?.text : undefined;
+function align(excerpt, evidence, minimum = 4) {
+  if (!usable(evidence)) return undefined;
+  const result = alignEvidence(excerpt, evidence, { minimum, maxLength: 280 });
+  if (result?.score !== 1) return undefined;
+  const source = plainExcerpt(excerpt);
+  return cutsNegationAtWhitespace(source, result.span.start) || cutsNegationAtWhitespace(source, result.span.end)
+    ? undefined : result.text;
+}
 const physicalEvidence = (excerpt, evidence) =>
   usable(evidence) ? (excerpt ? align(excerpt, evidence) : evidence) : undefined;
 

@@ -106,3 +106,54 @@ test("连续三个相同分隔符后能定位和扩句，引用不能带进去�
     assert.equal(verifiedQuote(source, source, 1), source);
   }
 });
+
+test("否定字旁边的分隔线两边都不能断句", () => {
+  const tail = "信任这位导师，组里很多事情他都交给师兄师姐拿主意。";
+  for (const separator of ["---", " --- "]) {
+    const source = "我并不" + separator + tail;
+    assert.equal(sentenceAligned(source, tail), false, "不能把不信任变成信任");
+    assert.equal(sentenceAligned(source, "我并不"), false, "分隔线前也不是句末");
+    assert.equal(expandToSentence(source, tail), null);
+    assert.equal(expandToSentence(source, "我并不"), null);
+  }
+  assert.equal(sentenceAligned("我并不---信任他。", "信任他。"), false);
+  assert.equal(sentenceAligned("--------2018年10月记-------- 我2013年6月上大学。", "我2013年6月上大学。"), true);
+});
+
+test("否定字窗口只数文字和数字，跳过表情空格与标点", () => {
+  const source = "我到现在也没😅有 后悔读博。我毕业之后找到了一份能照顾家人的远程工作，做起来也越来越顺手。";
+  const first = "我到现在也没😅有 后悔读博。";
+  assert.equal(sentenceAligned(source, "后悔读博。"), false);
+  assert.deepEqual(expandToSentence(source, "后悔读博。"), { quote: first, start: 0, end: first.length });
+  assert.equal(sentenceAligned("我确实没，😅 A2次 后悔读博。", "后悔读博。"), true, "A、2、次都要计数");
+  assert.equal(sentenceAligned("我没，😅 A次 后悔读博。", "后悔读博。"), false);
+});
+
+test("可断句的分隔线允许前句在它之前结束，扩句不带入符号", () => {
+  const before = "我在大城市投了整整三个星期的简历，最后还是带着攒下的积蓄搬回了老家";
+  const after = "后来我在家附近找到了工作。";
+  for (const separator of ["---", " --- "]) {
+    const source = before + separator + after;
+    assert.equal(sentenceAligned(source, before), true);
+    assert.equal(sentenceAligned(source, after), true);
+    assert.deepEqual(expandToSentence(source, before.slice(0, -2)), { quote: before, start: 0, end: before.length });
+  }
+  const source = "我退学了。------后来我找到了工作。";
+  assert.equal(sentenceAligned(source, "我退学了。"), true);
+  assert.equal(sentenceAligned(source, "后来我找到了工作。"), true);
+});
+
+test("不能从分隔线中间开始或结束，哪怕引文只含一两个符号", () => {
+  const source = "我退学了。------后来我找到了工作。";
+  for (const quote of ["--后来我找到了工作。", "我退学了。--"]) {
+    assert.ok(source.includes(quote));
+    assert.equal(sentenceAligned(source, quote), false, quote);
+  }
+});
+
+test("右引号和右括号后的空白也须检查否定字窗口", () => {
+  for (const source of ["我从来（没有） 后悔读博。", "我只能说「没有」 后悔读博。"]) {
+    assert.equal(sentenceAligned(source, "后悔读博。"), false, source);
+    assert.deepEqual(expandToSentence(source, "后悔读博。"), { quote: source, start: 0, end: source.length });
+  }
+});
