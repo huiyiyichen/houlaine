@@ -184,7 +184,6 @@
       "contextBefore": "争取一战上岸吧，如果二战的话要好好考虑考虑，觉得不读研以后会很后悔的话那还是二战。",
       "contextAfter": "我现在觉得读研就是为了以后工作了累的时候，不会想着自己当初要是读研就好了。",
       "transition": null,
-      "outcome": "regret",
       "conditions": {
         "cond_exam_risk": {
           "weight": 0.85,
@@ -225,7 +224,6 @@
       "contextBefore": "这就是我给学弟学妹的第二条警示——没有人是特殊的，你的自命不凡在他人看来像个傻子一样，所以放平心态，朝着目标一步一步，踏踏实实的前进。",
       "contextAfter": "这是我给学弟学妹的第三条警示——和父母做好沟通，他们才是这个世界对你最好的人啊。",
       "transition": null,
-      "outcome": "steady",
       "conditions": {
         "cond_exam_risk": {
           "weight": 0.65,
@@ -273,7 +271,6 @@
       "contextBefore": "我说是的，这可能是经历过才有的共鸣吧。",
       "contextAfter": "这种状态持续差不多一周吧，但是其实渐渐的也都会过去的，都会好的。",
       "transition": null,
-      "outcome": "struggle",
       "conditions": {
         "cond_exam_risk": {
           "weight": 0.65,
@@ -326,7 +323,6 @@
       },
       "contextBefore": "",
       "contextAfter": "我觉得我从来都没有真正意义上和考研这件事和解，也没有和我自己和解。",
-      "outcome": "switched",
       "conditions": {
         "cond_exam_risk": {
           "weight": 0.85,
@@ -368,7 +364,6 @@
       "contextBefore": "焦虑年纪，焦虑我对象即将研究生毕业了，焦虑我没钱，焦虑以后的工作，焦虑我父母的年纪等 再说到找工作，去年我本科毕业，收到了四个医院的offer，一个区医院编制，一个县级市医院编制，两个普通县城合同，但我都拒绝了。",
       "contextAfter": "",
       "transition": null,
-      "outcome": "struggle",
       "conditions": {
         "cond_exam_risk": {
           "weight": 0.65,
@@ -423,7 +418,6 @@
       },
       "contextBefore": "只是当我感觉能够在工作中喘一口气的时候我还是经常刷到考研相关营销号公众号的推送，我想起脑中还有很多很多在工作中没有起任何作用的知识，获取这些知识所需的时间占据了我短短二十年人生中将近十分之一的时间，就这样任其慢慢被遗忘真的很残酷。",
       "contextAfter": "当时的工作是后端的开发，每周至少有3-4天需要加班到晚上八点半，于是我只能每天下班以后去图书馆打起精神刷刷数学题，再过一过408的知识点，这样一直持续到十月底我意识到，我似乎必须要作出一个抉择。",
-      "outcome": "switched",
       "conditions": {
         "cond_exam_risk": {
           "weight": 0.65,
@@ -452,19 +446,18 @@
       "is_first_person": true,
       "path": "a",
       "stage": 2,
-      "quote": "我2025 届考研二战上岸，也就是 2023 年底 2024 届的考研我没有参加，我毕业入职后深刻反思复盘过，自己一战的时候也存在盲目跟风的现象，无非保研无望然后随大流考研，也不清楚自己为何读研，对未来的规划没有概念。",
+      "quote": "之后是熟悉的“触底反弹”展开，也回收了一个我经历的细节，我 2022 年底应届一战属于 2023 届考研，我2025 届考研二战上岸，也就是 2023 年底 2024 届的考研我没有参加，我毕业入职后深刻反思复盘过，自己一战的时候也存在盲目跟风的现象，无非保研无望然后随大流考研，也不清楚自己为何读研，对未来的规划没有概念。",
       "tags": [
         "再考结果",
         "求职方向"
       ],
       "span": {
-        "start": 657,
+        "start": 604,
         "end": 766
       },
-      "contextBefore": "之后是熟悉的“触底反弹”展开，也回收了一个我经历的细节，我 2022 年底应届一战属于 2023 届考研，",
+      "contextBefore": "不过也是因为医院的诊断书，我能够“开宫没有回头监”，一波宫监下来成功把他切割了，本来就是一个新员工试用期“老带新”的“放养”形式流程，搞指导瘾这套属于是“闹斯特麻麻”了。",
       "contextAfter": "所以我没有参加 2024 届考研“沉淀”去了，只不过 24 年初的玉玉某种意义上成为了“世界线变动”的转折点，在这之后，选择考研、思考考研目的和意义以及确定目标院校和方向，想清楚这些问题犹如“龙场悟道”一般。",
       "transition": null,
-      "outcome": "steady",
       "conditions": {
         "cond_exam_risk": {
           "weight": 0.85,
@@ -507,7 +500,6 @@
       "contextBefore": "后来工作期间我又考过两次，还收到过河南师范大学学科语文的调剂通知，最终还是放弃了。",
       "contextAfter": "认真回望毕业这七八年，我的教学事业进入瓶颈，人生也到了需要突破的转折点。",
       "transition": null,
-      "outcome": "steady",
       "conditions": {
         "cond_exam_risk": {
           "weight": 0.65,
@@ -554,7 +546,6 @@
       },
       "contextBefore": "02 工作不景气，二战再次失利",
       "contextAfter": "中间休息回家也是黑白颠倒，家里人的意思是，要不再试下考研或者考公，上一次的考研失败，我自己总结起来一方面是对选择这条路不够坚定，想多尝试其他的可能，不懂坚持做好一件事的可贵。",
-      "outcome": "switched",
       "conditions": {
         "cond_exam_risk": {
           "weight": 0.65,
@@ -613,7 +604,6 @@
       },
       "contextBefore": "我知道，不管外包这份工作如何，至少比我躺在家里好，已经没有比此时更坏的情况了。",
       "contextAfter": "难道上岸就能找到好工作吗？",
-      "outcome": "switched",
       "conditions": {
         "cond_exam_risk": {
           "weight": 0.65,
@@ -656,19 +646,18 @@
       "is_first_person": true,
       "path": "b",
       "stage": 2,
-      "quote": "毕业的时候放弃了考研，选择工作了，找了一个还算安稳的工作，上五休二，别人眼里看着不错的工作，但是感觉工作乏味没价值，一度想辞职，但是工作几年后心理慢慢懈怠，觉得现在安稳，重新想考但是心理上已经没有了冲劲，害怕考研失败又丢了工作，考研如果失败又失业很难熬，现在都是瞻前顾后，心理矛盾纠结，导致现在自己变得焦虑、烦躁。",
+      "quote": "现状：毕业的时候放弃了考研，选择工作了，找了一个还算安稳的工作，上五休二，别人眼里看着不错的工作，但是感觉工作乏味没价值，一度想辞职，但是工作几年后心理慢慢懈怠，觉得现在安稳，重新想考但是心理上已经没有了冲劲，害怕考研失败又丢了工作，考研如果失败又失业很难熬，现在都是瞻前顾后，心理矛盾纠结，导致现在自己变得焦虑、烦躁。",
       "tags": [
         "第一份工作",
         "求职方向"
       ],
       "span": {
-        "start": 3,
+        "start": 0,
         "end": 160
       },
-      "contextBefore": "现状：",
+      "contextBefore": "",
       "contextAfter": "正在考虑继续备考中……",
       "transition": null,
-      "outcome": "struggle",
       "conditions": {
         "cond_exam_risk": {
           "weight": 0.65,
@@ -724,7 +713,6 @@
       "contextBefore": "更新： 有知友问我后续情况。",
       "contextAfter": "直到去年存够留学钱，考了雅思。",
       "transition": null,
-      "outcome": "steady",
       "conditions": {
         "cond_exam_risk": {
           "weight": 0.65,
@@ -767,7 +755,6 @@
       "contextBefore": "同时我也在学校的招聘网站上关注了各个宣讲会的时间和场次，开始打印简历跑宣讲会。",
       "contextAfter": "那段时间说实话心情真的濒临崩溃，那是我这辈子第一次有失眠的迹象，头发掉了很多，复试，调剂，毕设，工作都压在身上，怎么可能不焦虑。",
       "transition": null,
-      "outcome": "regret",
       "conditions": {
         "cond_job_direction": {
           "weight": 0.85,
@@ -819,7 +806,6 @@
       "contextBefore": "感觉去年毕竟就复习了3个月不到的时间，你都已经考了那么多，大家都希望我在考一次。",
       "contextAfter": "2022年开春后我就开始不断的投递简历，然后西安这边大大小小的公司我也投递过，中间也拿了几个offer，一些小公司的offer，大公司有2个，一个国企；小公司普遍给不起工资同时事情还多，要不就是加班严重同时还是单休，还老喜欢画饼我们公司其实",
       "transition": null,
-      "outcome": "steady",
       "conditions": {
         "cond_exam_risk": {
           "weight": 0.65,
@@ -865,7 +851,6 @@
       "contextBefore": "能去干嘛”“还要再试一次吗”…… 那阵子，我陷入了迷茫，整个人也变得麻木起来，尤其是看到一起备考的同学取得高分的时候，自我怀疑和否定的情绪接二连三，我不知道自己要何去何从，没有实习经历，院校也不好，也没有一技之长，找工作也不知道要从何下手…",
       "contextAfter": "",
       "transition": null,
-      "outcome": "steady",
       "conditions": {
         "cond_job_direction": {
           "weight": 0.85,
@@ -1691,13 +1676,6 @@
       },
       {
         "layer": "card_to_outcome",
-        "source": "article-143838885",
-        "target": "steady",
-        "path": "a",
-        "weight": 1
-      },
-      {
-        "layer": "card_to_outcome",
         "source": "article-362124791",
         "target": "struggle",
         "path": "a",
@@ -1726,20 +1704,6 @@
       },
       {
         "layer": "card_to_outcome",
-        "source": "article-1890527633663579813",
-        "target": "steady",
-        "path": "a",
-        "weight": 1
-      },
-      {
-        "layer": "card_to_outcome",
-        "source": "article-2040788745272676987",
-        "target": "steady",
-        "path": "a",
-        "weight": 1
-      },
-      {
-        "layer": "card_to_outcome",
         "source": "article-2011112902350874326",
         "target": "switched",
         "path": "b",
@@ -1761,29 +1725,8 @@
       },
       {
         "layer": "card_to_outcome",
-        "source": "answer-1030731918",
-        "target": "steady",
-        "path": "b",
-        "weight": 1
-      },
-      {
-        "layer": "card_to_outcome",
         "source": "answer-116977822456",
         "target": "regret",
-        "path": "b",
-        "weight": 1
-      },
-      {
-        "layer": "card_to_outcome",
-        "source": "answer-3065198064",
-        "target": "steady",
-        "path": "b",
-        "weight": 1
-      },
-      {
-        "layer": "card_to_outcome",
-        "source": "article-1891960500633454155",
-        "target": "steady",
         "path": "b",
         "weight": 1
       }

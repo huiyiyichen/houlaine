@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
+import { sentenceAligned as referenceSentenceAligned } from "../scripts/dev/tree-spec-phd.mjs";
 import { buildGraph, inferOutcome, mergeGraphPatch, OUTCOMES, verifyDualTransition } from "./graph.js";
 import { assembleJourney } from "./journey.js";
 import { loadPrepared } from "./prepared.js";
-import { presets } from "./presets.js";
-import { plainExcerpt, verifiedQuote } from "./verify.js";
+import { presets, stageNames } from "./presets.js";
+import { plainExcerpt, sentenceAligned, verifiedQuote } from "./verify.js";
 import { normalizeSources } from "./zhihu.js";
 
 const outline = {
@@ -68,11 +69,13 @@ function assertTopology(graph, graphCards) {
     }
   }
   for (const item of graphCards) {
-    assert.ok(OUTCOMES.some(({ id }) => id === item.outcome));
+    assert.ok(item.outcome === null || OUTCOMES.some(({ id }) => id === item.outcome));
     assert.ok(item.factors.length);
     const counter = byId.get(item.counterExampleId);
-    assert.ok(counter && counter.id !== item.id && (counter.path !== item.path || counter.outcome !== item.outcome), item.id);
-    assert.equal(graph.edges.filter((edge) => edge.layer === "card_to_outcome" && edge.source === item.id).length, 1);
+    assert.ok(counter && counter.id !== item.id && (counter.path !== item.path ||
+      (counter.outcome && item.outcome && counter.outcome !== item.outcome)), item.id);
+    assert.equal(graph.edges.filter((edge) => edge.layer === "card_to_outcome" && edge.source === item.id).length,
+      item.outcome === null ? 0 : 1);
   }
 }
 
@@ -94,11 +97,12 @@ test("buildGraph 构建四层拓扑，核验卡片证据并按相似度配对反
   assert.ok(graph.factors.length >= 5 && graph.factors.length <= 8);
   assert.ok(graph.factors.some(({ id }) => id === "fac_commute"));
   assertTopology(graph, enriched);
-  assert.deepEqual(enriched.map(({ outcome }) => outcome), ["steady", "struggle", "regret", "switched", "steady", "steady"]);
+  assert.deepEqual(enriched.map(({ outcome }) => outcome), [null, "struggle", "regret", "switched", null, null]);
   assert.equal(enriched[0].counterExampleId, "return");
   assert.equal(enriched[0].conditions.cond_工资.weight, 0.8);
   assert.ok(!Object.hasOwn(enriched[0].conditions, "cond_通勤"));
-  assert.equal(inferOutcome({ text: "虽然累，我并不后悔当初留下来。" }), "steady");
+  assert.equal(inferOutcome({ text: "虽然累，我并不后悔当初留下来。" }), null);
+  assert.equal(inferOutcome({ text: "我昨天刚被裁了，今天才去办完交接。", outcome: "steady" }), null);
   assert.equal(buildGraph({ outline, cards: cards.slice(0, 1) }).cards[0].counterExampleId, null);
 });
 
@@ -146,7 +150,8 @@ test("mergeGraphPatch 稳定去重、保留原节点并长出一组可达的新�
   assert.deepEqual(merged.graph.factors.slice(0, existingGraph.factors.length).map(({ id }) => id), existingGraph.factors.map(({ id }) => id));
   assert.ok(merged.graph.edges.some(({ layer, source, target }) => layer === "cond_to_factor" && source === "cond_工资" && target === "fac_apprentice"));
   assert.ok(merged.graph.edges.some(({ layer, source, target }) => layer === "factor_to_card" && source === "fac_apprentice" && target === newCard.id));
-  assert.ok(merged.graph.edges.some(({ layer, source, target }) => layer === "card_to_outcome" && source === newCard.id && target === "steady"));
+  assert.equal(merged.cards.at(-1).outcome, null);
+  assert.ok(!merged.graph.edges.some(({ layer, source }) => layer === "card_to_outcome" && source === newCard.id));
   assertTopology(merged.graph, merged.cards);
   const repeated = mergeGraphPatch({ outline, existingCards: merged.cards, addedCards, existingGraph: merged.graph });
   assert.deepEqual(repeated, { ...merged, addedCardIds: [] });
@@ -210,6 +215,8 @@ test("loadPrepared 从三个真实快照补齐拓扑和物理上下文，保留�
       const { start, end } = item.span;
       assert.equal(excerpt.slice(start, end), item.text, item.id);
       assert.equal(verifiedQuote(excerpt, item.text, 22), item.text);
+      assert.ok(referenceSentenceAligned(excerpt, item.text), `${preset.id}/${item.id} 正文句界`);
+      assert.ok([...item.text].length >= 30 && [...item.text].length <= 240, item.id);
       assert.equal(typeof item.contextBefore, "string");
       assert.equal(typeof item.contextAfter, "string");
       assert.ok(excerpt.slice(0, start).trimEnd().endsWith(item.contextBefore));
@@ -226,4 +233,52 @@ test("loadPrepared 从三个真实快照补齐拓扑和物理上下文，保留�
       }
     }
   }
+});
+
+test("三个旧快照按各路阶段落钉，每张卡有原话事件，后来留空，裁员卡无结局", async () => {
+  const { prepared } = await loadPrepared();
+  for (const preset of presets) {
+    const snapshot = JSON.parse(await readFile(new URL(`../cache/crossroads/${preset.id}.json`, import.meta.url), "utf8"));
+    const journey = prepared.get(preset.id);
+    const excerpts = new Map(normalizeSources(snapshot.sources).map(({ key, excerpt }) => [key.replace(":", "-"), excerpt]));
+    assert.equal(journey.cards.length, 15, preset.id);
+    assert.equal(snapshot.assessments.length, journey.cards.length, preset.id);
+    assert.ok(snapshot.assessments.every((assessment) => !Object.hasOwn(assessment, "outcome")));
+    assert.deepEqual(journey.concerns, preset.conditions.map(({ mappedTag }) => ({ key: mappedTag, label: mappedTag })));
+    const expectedGroups = new Map();
+    for (const card of journey.cards) {
+      const key = `${card.path}:${stageNames[card.stage]}`;
+      if (!expectedGroups.has(key)) expectedGroups.set(key, []);
+      expectedGroups.get(key).push(card.id);
+      assert.ok(card.event.quote.includes(card.text));
+      assert.ok(sentenceAligned(excerpts.get(card.id), card.event.quote));
+      assert.ok(referenceSentenceAligned(excerpts.get(card.id), card.event.quote), `${preset.id}/${card.id} 事件句界`);
+      assert.equal(card.later, null);
+      assert.deepEqual(card.concerns, [], `${preset.id}/${card.id} 旧缓存没有模型关注点`);
+    }
+    assert.deepEqual(journey.tree.pins.map(({ path, label, cardIds }) => [`${path}:${label}`, cardIds]), [...expectedGroups]);
+    for (const pin of journey.tree.pins) {
+      assert.equal(pin.labelByAI, false);
+      assert.equal(pin.origin, "preset");
+      assert.deepEqual(pin.parent, { type: "trunk" });
+    }
+    assert.deepEqual(journey.tree.switches, journey.cards.filter(({ transition }) => transition).map(({ id }) => ({ cardId: id })));
+    const cachedOutcomes = snapshot.graph.edges.filter(({ layer }) => layer === "card_to_outcome");
+    assert.deepEqual(new Map(cachedOutcomes.map(({ source, target }) => [source, target])),
+      new Map(journey.cards.filter(({ outcome }) => outcome !== null).map(({ id, outcome }) => [id, outcome])));
+  }
+
+  const laidOff = prepared.get("city").cards.find(({ id }) => id === "article-1932025539234861369");
+  assert.match(laidOff.text, /我被裁了/);
+  assert.equal(laidOff.outcome, null);
+  const exam = prepared.get("exam").cards;
+  const gaosong = exam.find(({ id }) => id === "article-1890527633663579813");
+  assert.match(gaosong.event.quote, /^之后是熟悉的“触底反弹”展开/u);
+  assert.match(gaosong.event.quote, /属于 2023 届考研，我2025 届考研二战上岸/u);
+  assert.match(exam.find(({ id }) => id === "answer-2757148285").text, /^现状：毕业的时候/u);
+  const city = prepared.get("city").cards;
+  const teacher = city.find(({ id }) => id === "answer-2047074672055957289");
+  assert.match(teacher.text, /^你问我现在后悔嘛，我很后悔/u);
+  assert.match(teacher.contextBefore, /考上了教师/u);
+  assert.match(city.find(({ id }) => id === "answer-174052772").text, /^-+2018年10月记-+ 我2013年/u);
 });

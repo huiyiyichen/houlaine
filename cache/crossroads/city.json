@@ -186,7 +186,6 @@
       "contextBefore": "所以去北京生活应该也还能承受的了，等孩子再长大点，花钱地方多了，可能就不一样了，所以还是要做好开源节流，加油吧！",
       "contextAfter": "税前36/年，我已经很满足了。",
       "transition": null,
-      "outcome": "steady",
       "conditions": {
         "cond_jobs": {
           "weight": 0.85,
@@ -225,19 +224,18 @@
       "is_first_person": true,
       "path": "a",
       "stage": 1,
-      "quote": "我2013年6月上大学，2017年年初，大四下学期来上海。现在是2018年十月份了，在上海也呆了近两年了。 两年里感情上经历了大学末尾暗恋的小悸动、暧昧的酸甜苦辣、暧昧破碎后的撕心裂肺，空窗期好朋友的关爱，新恋情的发展，带女朋友回家。",
+      "quote": "--------------------------2018年10月记----------------------------- 我2013年6月上大学，2017年年初，大四下学期来上海。现在是2018年十月份了，在上海也呆了近两年了。 两年里感情上经历了大学末尾暗恋的小悸动、暧昧的酸甜苦辣、暧昧破碎后的撕心裂肺，空窗期好朋友的关爱，新恋情的发展，带女朋友回家。",
       "tags": [
         "离家远近",
         "长期生活"
       ],
       "span": {
-        "start": 696,
+        "start": 631,
         "end": 813
       },
-      "contextBefore": "--------------------------2018年10月记-----------------------------",
+      "contextBefore": "希望在遇到下一个对的人时，有足够的力量去保护她。",
       "contextAfter": "",
       "transition": null,
-      "outcome": "steady",
       "conditions": {
         "cond_jobs": {
           "weight": 0.65,
@@ -287,7 +285,6 @@
       "contextBefore": "工作：家是距北京最近省份的省会城市，“国际性村庄”，从小对大城市的生活并没有什么特别的憧憬，也没有一线都市梦，来北京的主要原因是工作机会和个人发展。",
       "contextAfter": "整体来讲，工作相对满意，强度和糟心事均在可接受的阈值里，社会认可度较高。",
       "transition": null,
-      "outcome": "steady",
       "conditions": {
         "cond_jobs": {
           "weight": 0.85,
@@ -339,7 +336,6 @@
       },
       "contextBefore": "也算纪念在二线城市逝去的青春。",
       "contextAfter": "有太多的感慨，太多的体会，只能自己承受。",
-      "outcome": "switched",
       "conditions": {
         "cond_jobs": {
           "weight": 0.65,
@@ -380,7 +376,6 @@
       "contextBefore": "",
       "contextAfter": "早上我需要在固定的时间赶上公寓到地铁站到班车，再从八号线转十一号线。",
       "transition": null,
-      "outcome": "steady",
       "conditions": {
         "cond_jobs": {
           "weight": 0.85,
@@ -429,7 +424,6 @@
       },
       "contextBefore": "",
       "contextAfter": "今天，就来回顾一下我们的搬家史吧 → 第1次搬家：合租了个15㎡的隔断间 从南宁搬到北京的时候，夸张如我，把锅碗瓢盆都打包过去了。",
-      "outcome": "switched",
       "conditions": {
         "cond_cost": {
           "weight": 0.85,
@@ -475,7 +469,6 @@
       "contextBefore": "但没办法，不来北京意味着毕业即失业，只能硬着头皮来北漂。",
       "contextAfter": "",
       "transition": null,
-      "outcome": "steady",
       "conditions": {
         "cond_jobs": {
           "weight": 0.65,
@@ -517,7 +510,6 @@
       "contextBefore": "",
       "contextAfter": "当初回来是因为老大上初中，鉴于在北京不能参加普高的录取的高考，选择了回来，这也是当时很多外地孩子面临的选择，她的同学当中有很多选择回老家，也有一部分选择天津，河北等地，最初我们也有考虑天津，但不逢时，交了9万给中介办理落户，那段时间卡的严，",
       "transition": null,
-      "outcome": "regret",
       "conditions": {
         "cond_family": {
           "weight": 0.85,
@@ -552,19 +544,18 @@
       "is_first_person": true,
       "path": "b",
       "stage": 3,
-      "quote": "八月份的时候考上了老师，当时我的念头就是考教师，我要一份稳定的工作，走的时候邻居小姐姐还劝我不要走，留在北京，回老家那个小地方干嘛，我当时不听啊，就是想要回老家，然后就考上了教师，我真的是，后悔啊，为什么没在北京考一个教师呢，其实那个时候我们旁边有一个部队，还有一个小学，我当时的梦想就是，找一个当兵的，我只在北京漂了两个月就回老家了。",
+      "quote": "你问我现在后悔嘛，我很后悔，我为什么不能坚持一下呢，那样我的后代就稍微好一点了，我就可以走出老家了，而我现在只能在老家里呆着",
       "tags": [
         "已有返乡岗位",
         "工作机会"
       ],
       "span": {
-        "start": 122,
-        "end": 290
+        "start": 291,
+        "end": 353
       },
-      "contextBefore": "15年毕业的，毕业就去北京了，当时也不知道怎么回事，在西六环吧，租了一间房子，当时每天就是上班上班，现在在哪我也不知道了，仍然记得我那趟公交车一直到北京西站，我当时也去去哪网应聘了，但是没有成功，也在一个培训中心里应聘了，干了有一个星期吧，",
-      "contextAfter": "你问我现在后悔嘛，我很后悔，我为什么不能坚持一下呢，那样我的后代就稍微好一点了，我就可以走出老家了，而我现在只能在老家里呆着",
+      "contextBefore": "走，留在北京，回老家那个小地方干嘛，我当时不听啊，就是想要回老家，然后就考上了教师，我真的是，后悔啊，为什么没在北京考一个教师呢，其实那个时候我们旁边有一个部队，还有一个小学，我当时的梦想就是，找一个当兵的，我只在北京漂了两个月就回老家了。",
+      "contextAfter": "",
       "transition": null,
-      "outcome": "regret",
       "conditions": {
         "cond_jobs": {
           "weight": 0.85,
@@ -613,7 +604,6 @@
       "contextBefore": "从2014年11月28日工作第一天至今，每年平均回老家2次，开始是国庆节及过年回家，后面最后几乎都是过年回家。",
       "contextAfter": "老家公司大多数中小公司几乎也没所谓的五险一金，只有五险。",
       "transition": null,
-      "outcome": "steady",
       "conditions": {
         "cond_jobs": {
           "weight": 0.85,
@@ -661,7 +651,6 @@
       "contextBefore": "老板跟我说：“你在杭州拿两万是你运气好，咱们这小地方，就这个行情。”",
       "contextAfter": "最难受的不是钱少，是那种落差感。",
       "transition": null,
-      "outcome": "steady",
       "conditions": {
         "cond_jobs": {
           "weight": 0.65,
@@ -715,7 +704,6 @@
       },
       "contextBefore": "我身体不舒服的时候，却不敢告诉父母，只能一个人挂水看病。",
       "contextAfter": "",
-      "outcome": "switched",
       "conditions": {
         "cond_jobs": {
           "weight": 0.85,
@@ -768,7 +756,6 @@
       "contextBefore": "回家天天陪老婆，照顾产检，马上三代同堂，我很开心。",
       "contextAfter": "第四个月我找了个经理助理的文职，一个月3000，开始在抖音上发布搞笑视频，每个月能有个1000多，知乎最近才开始玩的，虽然没有以前收入高，起码先混个温饱，在想其他路子，最近在我们当地繁华地带物色摆摊。",
       "transition": null,
-      "outcome": "steady",
       "conditions": {
         "cond_jobs": {
           "weight": 0.85,
@@ -812,7 +799,6 @@
       "contextBefore": "",
       "contextAfter": "这里有个知识点，少走弯路，我之前在上海找工作主要用前某无忧。",
       "transition": null,
-      "outcome": "steady",
       "conditions": {
         "cond_jobs": {
           "weight": 0.85,
@@ -881,7 +867,6 @@
       },
       "contextBefore": "2019年毕业后，我分别在成都和深圳上过班，但都是从事的是跨境电商，亚马逊运营的工作，薪资水平算是中等吧，22年在深圳上班平均月薪1w左右。",
       "contextAfter": "但那又怎么样呢？",
-      "outcome": "switched",
       "conditions": {
         "cond_cost": {
           "weight": 0.85,
@@ -1741,27 +1726,6 @@
       },
       {
         "layer": "card_to_outcome",
-        "source": "article-332938894",
-        "target": "steady",
-        "path": "a",
-        "weight": 1
-      },
-      {
-        "layer": "card_to_outcome",
-        "source": "answer-174052772",
-        "target": "steady",
-        "path": "a",
-        "weight": 1
-      },
-      {
-        "layer": "card_to_outcome",
-        "source": "answer-411717045",
-        "target": "steady",
-        "path": "a",
-        "weight": 1
-      },
-      {
-        "layer": "card_to_outcome",
         "source": "answer-3344793452",
         "target": "switched",
         "path": "a",
@@ -1769,22 +1733,8 @@
       },
       {
         "layer": "card_to_outcome",
-        "source": "article-2095282374942709697",
-        "target": "steady",
-        "path": "a",
-        "weight": 1
-      },
-      {
-        "layer": "card_to_outcome",
         "source": "answer-2010712229671096443",
         "target": "switched",
-        "path": "a",
-        "weight": 1
-      },
-      {
-        "layer": "card_to_outcome",
-        "source": "answer-1982027838078096933",
-        "target": "steady",
         "path": "a",
         "weight": 1
       },
@@ -1804,36 +1754,8 @@
       },
       {
         "layer": "card_to_outcome",
-        "source": "article-1944416723932526028",
-        "target": "steady",
-        "path": "b",
-        "weight": 1
-      },
-      {
-        "layer": "card_to_outcome",
-        "source": "article-2083643589582644332",
-        "target": "steady",
-        "path": "b",
-        "weight": 1
-      },
-      {
-        "layer": "card_to_outcome",
         "source": "answer-2082208493252227852",
         "target": "switched",
-        "path": "b",
-        "weight": 1
-      },
-      {
-        "layer": "card_to_outcome",
-        "source": "answer-3473203542",
-        "target": "steady",
-        "path": "b",
-        "weight": 1
-      },
-      {
-        "layer": "card_to_outcome",
-        "source": "article-1932025539234861369",
-        "target": "steady",
         "path": "b",
         "weight": 1
       },
