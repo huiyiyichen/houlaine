@@ -233,41 +233,22 @@ main:focus { outline: none; }
 
 .also { text-align: center; margin-top: 56px; }
 
-/* 开场：一句没说完的话（适配真实知乎长原话，居中平衡折行不裁切） */
-.opening { display: grid; justify-items: center; align-content: center; container-type: inline-size; width: 100%; padding: 0 0 4px; min-height: 0; transition: min-height 1s var(--ease); }
-.unfinished {
-  font-family: var(--display); font-weight: 900;
-  font-size: clamp(18px, 3.1cqi, 34px);
-  line-height: 1.32; letter-spacing: .01em; min-height: 1.32em;
-  max-width: 100%;
-  white-space: normal;
-  text-wrap: balance;
-  color: var(--ink-soft);
-  transition: font-size 1s var(--ease), color .8s;
-}
-.unfinished::after {
-  content: ""; display: inline-block; width: .07em; height: .86em;
-  margin-left: .06em; vertical-align: -.06em;
-  background: var(--a);
-  animation: blink 1s steps(2) infinite;
-}
+/* 开场：一句没说完的话 */
+.opening { display: grid; justify-items: center; align-content: center; text-align: center; padding: 0 0 4px; min-height: 0; transition: min-height 1s var(--ease); }
+.unfinished { transition: font-size 1s var(--ease), color .8s; }
+.opening-meta, .asks span { transition: font-size .8s var(--ease); }
+.unfinished { font-family: var(--display); font-weight: 900; font-size: clamp(30px, 5.2vw, 60px); line-height: 1.15; letter-spacing: .01em; min-height: 1.15em; white-space: nowrap; color: var(--ink-soft); }
+.unfinished::after { content: ""; display: inline-block; width: .07em; height: .86em; margin-left: .06em; vertical-align: -.06em; background: var(--a); animation: blink 1s steps(2) infinite; }
 @keyframes blink { 50% { opacity: 0; } }
-.opening-meta {
-  margin-top: 8px; color: var(--ink-soft); font-size: 15px;
-  transition: font-size .8s var(--ease);
-}
+.opening-meta { margin-top: 8px; color: var(--ink-soft); font-size: 15px; }
+.opening-tag { display: inline-block; margin-right: 10px; padding: 1px 10px; border: 1px dashed var(--line); border-radius: 999px; font-size: 13px; }
 .asks { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px 10px; margin-top: 12px; min-height: 40px; }
-.asks span {
-  padding: 6px 18px; border-radius: 20px 20px 20px 5px; background: var(--paper);
-  font-size: 14.5px; box-shadow: 0 14px 30px -18px rgba(15, 23, 38, .5);
-  opacity: 0; animation: pop .55s var(--ease) forwards; animation-delay: var(--d); rotate: var(--r, 0deg);
-  transition: font-size .8s var(--ease);
-}
+.asks span { padding: 6px 18px; border-radius: 20px 20px 20px 5px; background: var(--paper); font-size: 14.5px; box-shadow: 0 14px 30px -18px rgba(15, 23, 38, .5); opacity: 0; animation: pop .55s var(--ease) forwards; animation-delay: var(--d); rotate: var(--r, 0deg); }
 .asks span.loud { background: var(--b); color: var(--ink); font-family: var(--display); font-weight: 900; font-size: 18px; padding: 5px 20px; }
 
 /* 第一幕：钩子独占整屏；第二幕：它缩到顶上，正文在同一屏升起 */
 .hero.act1 .opening { min-height: calc(100svh - 190px); }
-.hero.act1 .unfinished { font-size: clamp(24px, 4.4cqi, 54px); color: var(--ink); }
+.hero.act1 .unfinished { font-size: clamp(44px, 9.4vw, 132px); color: var(--ink); }
 .hero.act1 .opening-meta { font-size: 18px; }
 .hero.act1 .asks span { font-size: 17px; }
 .hero.act1 .asks span.loud { font-size: 24px; }
@@ -276,6 +257,11 @@ main:focus { outline: none; }
 .hero.act1 :is(.signpost, .also, .fork) { opacity: 0; }
 .hero h1.after-open { font-size: clamp(34px, 6vw, 76px); margin-top: 26px; }
 .fork:not(.go) .fork-art *, .fork:not(.go) .rise { animation-play-state: paused; }
+/* 窄屏：整句要一行放下 */
+@media (max-width: 760px) {
+  .unfinished { font-size: min(8.2vw, 34px); }
+  .hero.act1 .unfinished { font-size: min(8.8vw, 60px); }
+}
 
 /* ---------- 追问 ---------- */
 .dialog { max-width: 760px; margin: 0 auto; }
@@ -922,7 +908,6 @@ main:focus { outline: none; }
 .choice-row .btn { min-height: 38px; padding-inline: 14px; font-size: 14px; }
 
 /* v2: 首页热榜活路牌、SSE 首卡抢先预览、上下文与反例对照、神经图谱外框、三视角圆桌、动态追问与落桩条 */
-.opening-source { margin-left: 6px; font-size: 14px; }
 .hot-badge {
   display: inline-block; margin-right: 8px; padding: 1px 8px; border-radius: 999px;
   background: var(--ink); color: var(--paper); font-family: var(--body);

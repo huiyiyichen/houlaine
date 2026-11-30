@@ -11,9 +11,12 @@ import { mountNeuralGraph } from "./graph.js";
   var STAGE_TITLES = ["刚做决定", "一年后", "三年前后", "更久以后", "没提具体年份"];
   var NOW = new Date().getFullYear();
   var SVGNS = "http://www.w3.org/2000/svg";
-  var OPENING_FALLBACK = {
-    quote: "“站在岔路口，最想知道的是后来呢。”",
-    lead: "知乎上有很多人写下过做决定那一刻，我们带你去看他们后来怎么样了。"
+  // 全站唯一一处不经原话核对的引号内容：演示文案，必须带“开场示例”标记（docs/12 第二节）。
+  var OPENING = {
+    quote: "“我决定再考一年。”",
+    tag: "开场示例",
+    lead: "一条 2021 年的回答，写到这里就停了。评论区里：",
+    asks: ["蹲一个后续", "后来呢？", "答主考上了吗", "三年了，还好吗"]
   };
 
   var motionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -33,7 +36,6 @@ import { mountNeuralGraph } from "./graph.js";
     walkFilter: "all",
     crossroads: [],
     hotCrossroad: null,
-    opening: null,
     sliderWeights: {},
     remainingExpands: 3,
     expandBusy: false,
@@ -624,40 +626,15 @@ import { mountNeuralGraph } from "./graph.js";
   }
 
   /* ---------- 首页 ---------- */
-  function getOpeningModel() {
-    var op = state.opening;
-    if (op && op.quote) {
-      var asks = Array.isArray(op.asks) ? op.asks.filter(Boolean) : [];
-      var href = safeZhihuUrl(op.url);
-      var author = String(op.author || "知乎用户").trim();
-      var who = (author && author !== "知乎用户") ? "知乎用户「" + author + "」" : "一位知乎用户";
-      return {
-        quote: formatQuote(op.quote),
-        author: author,
-        url: href,
-        asks: asks,
-        lead: asks.length
-          ? "来自" + who + "的回答，评论区有人追问后续："
-          : "来自" + who + "写下的真实决定，我们带你去看走过这条路的人后来怎么样了。"
-      };
-    }
-    return { quote: OPENING_FALLBACK.quote, author: "", url: "", asks: [], lead: OPENING_FALLBACK.lead };
-  }
-
   function openingInnerHtml(first) {
-    var m = getOpeningModel();
-    var linkHtml = m.url
-      ? ' <a class="link opening-source" href="' + esc(m.url) + '" target="_blank" rel="noopener noreferrer">看原文</a>'
-      : "";
-    var asksHtml = m.asks.length
-      ? '<div class="asks" aria-hidden="true">' + m.asks.map(function (ask, index) {
-        return '<span class="' + (index === 1 ? "loud" : "") + '" style="--d:' + ((first ? 1400 : 100) + index * 150) +
-          "ms;--r:" + ([-3, 2, -1.5, 3][index % 4] || 0) + 'deg">' + esc(ask) + "</span>";
-      }).join("") + "</div>"
-      : "";
-    return '<p class="unfinished" id="unfinished" aria-label="' + esc(m.quote) + '">' + (first ? "" : esc(m.quote)) + "</p>" +
-      '<p class="opening-meta rise" style="--d:' + (first ? 1200 : 0) + 'ms">' + esc(m.lead) + linkHtml + "</p>" +
-      asksHtml;
+    var asksHtml = OPENING.asks.map(function (ask, index) {
+      return '<span class="' + (index === 1 ? "loud" : "") + '" style="--d:' + ((first ? 1400 : 100) + index * 150) +
+        "ms;--r:" + [-3, 2, -1.5, 3][index] + 'deg">' + esc(ask) + "</span>";
+    }).join("");
+    return '<p class="unfinished" id="unfinished" aria-label="' + esc(OPENING.quote) + '">' + (first ? "" : esc(OPENING.quote)) + "</p>" +
+      '<p class="opening-meta rise" style="--d:' + (first ? 1200 : 0) + 'ms">' +
+      '<span class="opening-tag">' + esc(OPENING.tag) + "</span>" + esc(OPENING.lead) + "</p>" +
+      '<div class="asks" aria-hidden="true">' + asksHtml + "</div>";
   }
 
   function homeQuotaNote() {
@@ -700,7 +677,7 @@ import { mountNeuralGraph } from "./graph.js";
         (state.askRetryable ? ' <button type="button" class="link" data-retry-understand>再试一次</button>' : "");
     }
     return '<section class="hero' + (first ? " act1" : "") + '" id="hero">' +
-      '<div class="opening" id="homeOpening">' + openingInnerHtml(first) + "</div>" +
+      '<div class="opening">' + openingInnerHtml(first) + "</div>" +
       '<h1 class="display after-open"><span class="row">' + chars("站在岔路口，先问问走过的人。", 200) + "</span></h1>" +
       '<p class="lede rise" style="--d:500ms">说出你正在纠结的事。看山带你去看知乎上真的走过这两条路的人，以及他们后来怎么样了。</p>' +
       '<form class="ask-box rise" style="--d:700ms" id="askForm" novalidate>' +
@@ -725,51 +702,38 @@ import { mountNeuralGraph } from "./graph.js";
       "</section>";
   }
 
+  var SKIP_EVENTS = ["wheel", "scroll", "touchstart", "keydown", "pointerdown"];
+
   function bindOpeningAct1(hero) {
     if (!hero) return;
+    state.seenOpening = true; // 一次访问只播一次：开播就算播过
     var timers = [];
-    function clearTimers() {
+    function stop() {
       timers.forEach(function (id) { clearTimeout(id); });
       timers = [];
+      SKIP_EVENTS.forEach(function (ev) { window.removeEventListener(ev, act2); });
     }
     function act2() {
-      if (!hero.classList.contains("act1")) return;
+      stop();
       hero.classList.remove("act1");
-      state.seenOpening = true;
-      clearTimers();
       var line = document.getElementById("unfinished");
-      if (line) line.textContent = getOpeningModel().quote;
-      ["wheel", "touchstart", "keydown", "pointerdown"].forEach(function (ev) {
-        window.removeEventListener(ev, act2);
-      });
+      if (line) line.textContent = OPENING.quote;
     }
     finishOpening = act2;
     var prevCleanup = cleanupHome;
     cleanupHome = function () {
-      clearTimers();
-      ["wheel", "touchstart", "keydown", "pointerdown"].forEach(function (ev) {
-        window.removeEventListener(ev, act2);
-      });
+      stop();
       if (prevCleanup) prevCleanup();
     };
-    var quote = Array.from(getOpeningModel().quote);
+    var quote = Array.from(OPENING.quote);
     var line = document.getElementById("unfinished");
-    if (line) line.textContent = "";
-    timers.push(setTimeout(function () {
-      if (document.body.contains(hero)) act2();
-    }, 3600));
-    ["wheel", "touchstart", "keydown", "pointerdown"].forEach(function (ev) {
-      window.addEventListener(ev, act2, { passive: true });
+    timers.push(setTimeout(act2, 3600));
+    SKIP_EVENTS.forEach(function (ev) { window.addEventListener(ev, act2, { passive: true }); });
+    quote.forEach(function (_, i) {
+      timers.push(setTimeout(function () {
+        line.textContent = quote.slice(0, i + 1).join("");
+      }, 250 + i * 90));
     });
-    if (line) {
-      quote.forEach(function (_, i) {
-        timers.push(setTimeout(function () {
-          if (document.body.contains(line) && hero.classList.contains("act1")) {
-            line.textContent = quote.slice(0, i + 1).join("");
-          }
-        }, 250 + i * 90));
-      });
-    }
   }
 
   function afterHome() {
@@ -4536,11 +4500,6 @@ import { mountNeuralGraph } from "./graph.js";
       if (typeof config.zhidaReady === "boolean") state.zhidaReady = config.zhidaReady;
       state.oauthReady = Boolean(config.oauthReady);
       state.quotaExhausted = Boolean(config.quotaExhausted);
-      if (config.opening && config.opening.quote && safeZhihuUrl(config.opening.url)) {
-        state.opening = config.opening;
-      } else {
-        state.opening = null;
-      }
     } catch {
       state.error = "路口暂时加载不了，可以刷新页面再试。";
       var message = document.getElementById("askError");
@@ -4558,11 +4517,6 @@ import { mountNeuralGraph } from "./graph.js";
         applyHashRoute(pendingRoute, { fromHash: true });
       } else if (state.screen === "home") {
         refreshHomeQuota();
-        var openingBox = document.getElementById("homeOpening");
-        var heroEl = document.getElementById("hero");
-        if (openingBox && state.opening && (!heroEl || !heroEl.classList.contains("act1"))) {
-          openingBox.innerHTML = openingInnerHtml(false);
-        }
         var crossroads = document.getElementById("homeCrossroads");
         if (crossroads) crossroads.innerHTML = homeCrossroads();
       } else if (state.screen === "later") {
