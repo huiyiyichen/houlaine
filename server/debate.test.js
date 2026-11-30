@@ -3,6 +3,7 @@ import { describe, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { runDebate } from "./debate.js";
 import { boundaries } from "./risk.js";
+import { plainExcerpt, sentenceAligned } from "./verify.js";
 
 function makeFixtureJourney() {
   return {
@@ -83,6 +84,26 @@ function makeFixtureJourney() {
       }
     ]
   };
+}
+
+function assertQuoteSentenceAligned(journey, cardId, quote) {
+  const card = journey.cards.find((item) => item.id === cardId);
+  assert.ok(card, `找不到卡片: ${cardId}`);
+  const sources = [card.text, card.event?.quote, card.later?.quote].map(plainExcerpt).filter(Boolean);
+  assert.ok(
+    sources.some((source) => sentenceAligned(source, quote)),
+    `上屏引文未满足整句边界 (${cardId}): ${quote}`
+  );
+}
+
+function assertEventQuotesAligned(journey, events) {
+  for (const event of events) {
+    if (event.type === "turn") {
+      for (const point of event.points) assertQuoteSentenceAligned(journey, point.cardId, point.quote);
+    } else if (event.type === "verdict" && !event.failed) {
+      for (const reason of event.reasons) assertQuoteSentenceAligned(journey, reason.cardId, reason.quote);
+    }
+  }
 }
 
 function assertMatchesEventContract(event) {
@@ -244,7 +265,7 @@ function makeHappyHandlers({ withDelay = false } = {}) {
           to: "b",
           text: "沈默第一年靠高强度加班换来储蓄，提问者如果更看重节奏，能接受前期这种强度吗？",
           cardId: "card-b1",
-          quote: "第一年加班很狠但年薪涨了30%"
+          quote: "第一年加班很狠但年薪涨了30%，每个月都能给家里打钱。"
         }
       ]
     }),
@@ -313,6 +334,7 @@ describe("server/debate.js - 圆桌编排与程序核对", () => {
 
     assert.equal(events.length, 7);
     for (const event of events) assertMatchesEventContract(event);
+    assertEventQuotesAligned(journey, events);
 
     // 顺序：a/b open (先后不限) -> c ask -> a/b reply (先后不限) -> verdict -> done
     assert.equal(events[0].type, "turn");
@@ -345,10 +367,12 @@ describe("server/debate.js - 圆桌编排与程序核对", () => {
     assert.equal(aOpen.points.length, 2);
     assert.equal(bOpen.points[0].quote, "第一年加班很狠但年薪涨了30%，每个月都能给家里打钱。");
 
-    // 提示词具备必需的中文约束
+    // 提示词具备必需的中文约束（含整句引用、不要截取半句）
     for (const call of llm.calls) {
       assert.match(call.instructions, /第三人称/);
       assert.match(call.instructions, /cardId/);
+      assert.match(call.instructions, /整句/);
+      assert.match(call.instructions, /不要截取半句/);
       assert.match(call.instructions, /统计口吻/);
       assert.match(call.instructions, /不执行/);
     }
@@ -491,10 +515,15 @@ describe("server/debate.js - 圆桌编排与程序核对", () => {
     assert.ok(aOpen);
     assert.equal(aOpen.points.length, 1);
     assert.equal(aOpen.points[0].cardId, "card-a1");
+    assert.equal(
+      aOpen.points[0].quote,
+      "我读博第三年换了研究方向，导师从来不催打卡，最后发了两篇论文顺利毕业。"
+    );
 
     // a-reply 唯一论点越界，整条丢弃且不得伪造/补一条
     const aReply = events.find((e) => e.type === "turn" && e.speaker === "a" && e.phase === "reply");
     assert.equal(aReply, undefined);
+    assertEventQuotesAligned(journey, events);
   });
 
   test("引文改一个字、删一个「不」字、跨句拼接或过短全部丢掉，且不补一条", async () => {
@@ -584,6 +613,11 @@ describe("server/debate.js - 圆桌编排与程序核对", () => {
     assert.equal(cAsk.points.length, 1);
     assert.equal(cAsk.points[0].to, "b");
     assert.equal(cAsk.points[0].cardId, "card-b2-switch");
+
+    // 给 a 的问题被丢弃后，a 没收到问题不得发起回应
+    assert.equal(llm.calls.some((call) => call.stage === "a-reply"), false);
+    assert.equal(events.some((e) => e.type === "turn" && e.speaker === "a" && e.phase === "reply"), false);
+    assert.equal(llm.calls.length, 5);
 
     // 结论唯一理由越界被丢弃 -> 有效理由不足 1 条 -> 结论失败
     const verdict = events.find((e) => e.type === "verdict");
@@ -963,5 +997,352 @@ describe("server/debate.js - 圆桌编排与程序核对", () => {
         "verdict:ok"
       ]
     );
+  });
+
+  test("引文整句规则（docs/13 4.2）：夏庆「并不后悔」防反转、仙女医生「觉得很庆幸」防词中间切开", async () => {
+    const journey = {
+      title: "继续读博，还是退学转行？",
+      paths: { a: { name: "退学转行" }, b: { name: "留在原路" } },
+      cards: [
+        {
+          id: "card-xiaqing",
+          path: "a",
+          author: "夏庆",
+          role: "退博转研发",
+          year: 2024,
+          text: "那年离开课题组时压力很大，但我并不后悔当初退学的决定。",
+          event: { quote: "……但我并不后悔当初退学的决定。" },
+          later: { quote: "后来进企业干了三年 但我并不 后悔当初退学的决定。" }
+        },
+        {
+          id: "card-doctor",
+          path: "b",
+          author: "仙女医生",
+          role: "规培转药企",
+          year: 2024,
+          text: "回头看那次选择，我觉得很庆幸当时没有勉强留下来。现在每天下班都很轻松。",
+          event: { quote: "回头看那次选择，我觉得很庆幸当时没有勉强留下来。" },
+          later: null
+        },
+        {
+          id: "card-switch",
+          path: "b",
+          author: "转弯人",
+          role: "转行工程师",
+          year: 2023,
+          text: "博二改道进厂很折腾，但我并不后悔当初换路的决定。",
+          transition: { from: "a", to: "b", summary: "博二改道进厂" }
+        }
+      ]
+    };
+
+    const llm = createScriptedLlm({
+      "a-open": async () => ({
+        points: [
+          {
+            text: "走退学这条路的夏庆提到自己离开课题组后的态度。",
+            cardId: "card-xiaqing",
+            quote: "后悔当初退学的决定。"
+          },
+          {
+            text: "仅截取过短的半句「后悔当初」应直接丢弃。",
+            cardId: "card-xiaqing",
+            quote: "后悔当初"
+          }
+        ]
+      }),
+      "b-open": async () => ({
+        points: [
+          {
+            text: "仙女医生回顾离开后的感受，认为当时的判断适合自己。",
+            cardId: "card-doctor",
+            quote: "得很庆幸当时没有勉强留下来。"
+          }
+        ]
+      }),
+      "c-ask": async () => ({
+        points: [
+          {
+            to: "a",
+            text: "夏庆在进企业三年后仍然保持同一态度，提问者的抗压条件和夏庆一样吗？",
+            cardId: "card-xiaqing",
+            quote: "后悔当初退学的决定。"
+          },
+          {
+            to: "b",
+            text: "仙女医生当时选择不勉强留下来，提问者是否同样具备退路？",
+            cardId: "card-doctor",
+            quote: "得很庆幸当时没有勉强留"
+          }
+        ]
+      }),
+      "a-reply": async () => ({
+        points: [
+          {
+            text: "夏庆在另一段原话里也重申了进企业后的感受。",
+            cardId: "card-xiaqing",
+            quote: "但 我并不 后悔当初退学的决定。"
+          }
+        ]
+      }),
+      "b-reply": async () => ({
+        points: [
+          {
+            text: "仙女医生明确提到现在的节奏更适合自己。",
+            cardId: "card-doctor",
+            quote: "每天下班都很轻松。"
+          }
+        ]
+      }),
+      "c-verdict": async () => ({
+        lean: "a",
+        sentence: "按你当前的处境我更倾向先看清退路再决定，最终决定权在你手里。",
+        reasons: [
+          {
+            text: "改道者明确写了自己对换路决定的真实态度。",
+            cardId: "card-switch",
+            quote: "后悔当初换路的决定。"
+          },
+          {
+            text: "仙女医生的原话也提醒要看清长期节奏。",
+            cardId: "card-doctor",
+            quote: "得很庆幸当时没有勉强留下来。"
+          }
+        ],
+        flipIf: "如果你发现留下来也有明确的成长和节奏保障，就反过来。",
+        checkFirst: "先确认自己能不能承受退学或转行初期的适应期。"
+      })
+    });
+
+    const events = [];
+    await runDebate({
+      journey,
+      doubt: "怕现在退学以后后悔",
+      llm,
+      onEvent: (e) => events.push(e)
+    });
+
+    for (const event of events) assertMatchesEventContract(event);
+    assertEventQuotesAligned(journey, events);
+
+    // 1) 夏庆：「后悔当初退学的决定。」绝不能原样上屏，必须扩成含「并不」的完整整句
+    const aOpen = events.find((e) => e.type === "turn" && e.speaker === "a" && e.phase === "open");
+    assert.ok(aOpen);
+    assert.equal(aOpen.points.length, 1, "4 字短片段应被丢弃，仅保留扩成整句的那条");
+    assert.equal(aOpen.points[0].quote, "那年离开课题组时压力很大，但我并不后悔当初退学的决定。");
+    assert.ok(aOpen.points[0].quote.includes("并不"));
+    assert.notEqual(aOpen.points[0].quote, "后悔当初退学的决定。");
+
+    // 2) 仙女医生：「得很庆幸……」绝不能从「觉得」中间切开上屏，必须扩成完整整句
+    const bOpen = events.find((e) => e.type === "turn" && e.speaker === "b" && e.phase === "open");
+    assert.ok(bOpen);
+    assert.equal(bOpen.points[0].quote, "回头看那次选择，我觉得很庆幸当时没有勉强留下来。");
+    assert.equal(bOpen.points[0].quote.startsWith("得很庆幸"), false);
+    assert.ok(bOpen.points[0].quote.includes("觉得很庆幸"));
+
+    // 3) c 提问两端截断的「得很庆幸当时没有勉强留」也精确扩成第一句整句（不串入第二句）
+    const cAsk = events.find((e) => e.type === "turn" && e.speaker === "c" && e.phase === "ask");
+    assert.ok(cAsk);
+    assert.equal(cAsk.points[0].quote, "那年离开课题组时压力很大，但我并不后悔当初退学的决定。");
+    assert.equal(cAsk.points[1].quote, "回头看那次选择，我觉得很庆幸当时没有勉强留下来。");
+
+    // 4) 空白与否定字「并不 后悔」场景（含多空格篡改被 verify 拒掉）+ 单独验证带空格否定原话扩句
+    const aReply = events.find((e) => e.type === "turn" && e.speaker === "a" && e.phase === "reply");
+    assert.equal(aReply, undefined, "多插空格「但 我并不」不是原文逐字子串，应整条丢弃");
+
+    // 5) c 结论理由同样把半句扩成含「并不」与「觉得很庆幸」的整句
+    const verdict = events.find((e) => e.type === "verdict");
+    assert.equal(verdict.failed, undefined);
+    assert.equal(verdict.reasons[0].quote, "博二改道进厂很折腾，但我并不后悔当初换路的决定。");
+    assert.ok(verdict.reasons[0].quote.includes("并不"));
+    assert.equal(verdict.reasons[1].quote, "回头看那次选择，我觉得很庆幸当时没有勉强留下来。");
+
+    // 6) 专门验证「……但我并不后悔当初退学的决定。」（省略号开头）与「但我并不 后悔当初退学的决定。」（否定字后空白）
+    const spaceNegJourney = {
+      title: "退学还是读博？",
+      paths: { a: { name: "退学" }, b: { name: "读博" } },
+      cards: [
+        {
+          id: "card-ellipsis",
+          path: "a",
+          author: "夏庆甲",
+          text: "……但我并不后悔当初退学的决定。"
+        },
+        {
+          id: "card-space-neg",
+          path: "b",
+          author: "夏庆乙",
+          text: "那年压力很大 但我并不 后悔当初读博的决定。"
+        }
+      ]
+    };
+    const spaceEvents = [];
+    await runDebate({
+      journey: spaceNegJourney,
+      doubt: "怕后悔",
+      llm: createScriptedLlm({
+        "a-open": async () => ({
+          points: [{ text: "夏庆甲写到了自己退学后的真实看法。", cardId: "card-ellipsis", quote: "后悔当初退学的决定。" }]
+        }),
+        "b-open": async () => ({
+          points: [{ text: "夏庆乙写到了自己读博后的真实看法。", cardId: "card-space-neg", quote: "后悔当初读博的决定。" }]
+        }),
+        "c-ask": async () => ({ points: [] }),
+        "c-verdict": async () => ({
+          lean: "unsure",
+          sentence: "两边都有不后悔的过来人，决定权在你手里。",
+          reasons: [{ text: "夏庆甲在原话里给出了明确态度。", cardId: "card-ellipsis", quote: "后悔当初退学的决定。" }],
+          flipIf: "如果你最看重短期收入，就偏向退学工作。",
+          checkFirst: "先评估自己能否接受三到五年学术节奏。"
+        })
+      }),
+      onEvent: (e) => spaceEvents.push(e)
+    });
+    const ellipsisOpen = spaceEvents.find((e) => e.type === "turn" && e.speaker === "a" && e.phase === "open");
+    const spaceNegOpen = spaceEvents.find((e) => e.type === "turn" && e.speaker === "b" && e.phase === "open");
+    assert.equal(ellipsisOpen.points[0].quote, "但我并不后悔当初退学的决定。");
+    assert.equal(spaceNegOpen.points[0].quote, "但我并不 后悔当初读博的决定。");
+    assertEventQuotesAligned(spaceNegJourney, spaceEvents);
+  });
+
+  test("没收到问题的一方不发起回应：c 提问整体失败为 4 次调用且无 reply，单边收到问题仅该方回应（5 次调用）", async () => {
+    const journey = makeFixtureJourney();
+
+    // 1) c 提问抛错 -> 正好 4 次调用（a-open, b-open, c-ask, c-verdict），0 个 reply 事件
+    {
+      const handlers = makeHappyHandlers();
+      handlers["c-ask"] = async () => {
+        throw new Error("c ask timeout");
+      };
+      handlers["a-reply"] = async () => {
+        assert.fail("没收到问题时 a 不应发起回应调用");
+      };
+      handlers["b-reply"] = async () => {
+        assert.fail("没收到问题时 b 不应发起回应调用");
+      };
+      const llm = createScriptedLlm(handlers);
+      const events = [];
+
+      await runDebate({ journey, doubt: "读博还是工作", llm, onEvent: (e) => events.push(e) });
+
+      assert.equal(llm.calls.length, 4);
+      assert.deepEqual(
+        llm.calls.map((call) => call.stage).sort(),
+        ["a-open", "b-open", "c-ask", "c-verdict"]
+      );
+      assert.equal(events.some((e) => e.type === "turn" && e.phase === "ask"), false);
+      assert.equal(events.some((e) => e.type === "turn" && e.phase === "reply"), false);
+      const verdict = events.find((e) => e.type === "verdict");
+      assert.equal(verdict.failed, undefined);
+      assert.deepEqual(events.at(-1), { type: "done" });
+      for (const event of events) assertMatchesEventContract(event);
+    }
+
+    // 2) c 提问全部不合规被丢弃 -> 同样正好 4 次调用且无 reply 事件
+    {
+      const handlers = makeHappyHandlers();
+      handlers["c-ask"] = async () => ({
+        points: [
+          {
+            to: "a",
+            text: "引用未引用卡会被丢弃。",
+            cardId: "card-a-unused",
+            quote: "量子点材料冷门方向投稿周期特别长，审稿等了一整年。"
+          },
+          {
+            to: "b",
+            text: "大多数人都会后悔（统计口吻会被丢弃）。",
+            cardId: "card-b1",
+            quote: "第三年升成产线主管，工作和生活终于稳住了。"
+          }
+        ]
+      });
+      handlers["a-reply"] = async () => {
+        assert.fail("c 提问全被丢弃时 a 不应发起回应调用");
+      };
+      handlers["b-reply"] = async () => {
+        assert.fail("c 提问全被丢弃时 b 不应发起回应调用");
+      };
+      const llm = createScriptedLlm(handlers);
+      const events = [];
+
+      await runDebate({ journey, doubt: "读博还是工作", llm, onEvent: (e) => events.push(e) });
+
+      assert.equal(llm.calls.length, 4);
+      assert.equal(events.some((e) => e.type === "turn" && e.phase === "reply"), false);
+      assert.equal(events.find((e) => e.type === "verdict")?.failed, undefined);
+    }
+
+    // 3) c 只给 a 提出有效问题，b 没收到问题 -> 只有 a 回应，b 不调用也不发 reply，共 5 次调用
+    {
+      const handlers = makeHappyHandlers();
+      handlers["c-ask"] = async () => ({
+        points: [
+          {
+            to: "a",
+            text: "改道的苏航同样在材料组却选择退学，你举的林远有可比性吗？",
+            cardId: "card-b2-switch",
+            quote: "我在材料课题组读博两年发现发不出文章，最后果断退学。"
+          }
+        ]
+      });
+      handlers["b-reply"] = async () => {
+        assert.fail("b 没收到问题时不应发起回应调用");
+      };
+      const llm = createScriptedLlm(handlers);
+      const events = [];
+
+      await runDebate({ journey, doubt: "读博还是工作", llm, onEvent: (e) => events.push(e) });
+
+      assert.equal(llm.calls.length, 5);
+      assert.equal(llm.calls.some((call) => call.stage === "a-reply"), true);
+      assert.equal(llm.calls.some((call) => call.stage === "b-reply"), false);
+      assert.equal(events.some((e) => e.type === "turn" && e.speaker === "a" && e.phase === "reply"), true);
+      assert.equal(events.some((e) => e.type === "turn" && e.speaker === "b" && e.phase === "reply"), false);
+      assert.equal(events.find((e) => e.type === "verdict")?.failed, undefined);
+      for (const event of events) assertMatchesEventContract(event);
+    }
+
+    // 4) a 开场抛错且 c 只向 b 提问 -> a 未收到问题不发起回应，因 a 全场 0 发言，结论直接判失败且不调 c-verdict
+    {
+      const handlers = makeHappyHandlers();
+      handlers["a-open"] = async () => {
+        throw new Error("a open failed");
+      };
+      handlers["c-ask"] = async () => ({
+        points: [
+          {
+            to: "b",
+            text: "沈默第一年高强度加班，提问者能否承受这种节奏？",
+            cardId: "card-b1",
+            quote: "第一年加班很狠但年薪涨了30%，每个月都能给家里打钱。"
+          }
+        ]
+      });
+      handlers["a-reply"] = async () => {
+        assert.fail("a 没收到问题时不应发起回应调用");
+      };
+      handlers["c-verdict"] = async () => {
+        assert.fail("a 全场无有效发言时不应调用 c-verdict");
+      };
+      const llm = createScriptedLlm(handlers);
+      const events = [];
+
+      await runDebate({ journey, doubt: "读博还是工作", llm, onEvent: (e) => events.push(e) });
+
+      assert.equal(llm.calls.length, 4);
+      assert.deepEqual(
+        llm.calls.map((call) => call.stage).sort(),
+        ["a-open", "b-open", "b-reply", "c-ask"]
+      );
+      assert.equal(events.some((e) => e.type === "turn" && e.speaker === "a"), false);
+      assert.deepEqual(events.find((e) => e.type === "verdict"), {
+        type: "verdict",
+        failed: true,
+        aiLabeled: true
+      });
+      assert.deepEqual(events.at(-1), { type: "done" });
+      for (const event of events) assertMatchesEventContract(event);
+    }
   });
 });
