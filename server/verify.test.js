@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { verifiedQuote, zhihuUrl } from "./verify.js";
+import { expandToSentence, sentenceAligned, verifiedQuote, zhihuUrl } from "./verify.js";
 
 const excerpt = "我在第三年终于找到新的研究方向，和组里同学一起把第一篇论文写完并送出去投稿。";
 
@@ -25,4 +25,18 @@ test("拒绝太短的引文，并保留知乎原文链接的来源参数", () =>
   const url = "https://www.zhihu.com/question/123/answer/456?utm_medium=openapi_platform";
   assert.equal(zhihuUrl(url), url);
   assert.equal(zhihuUrl("https://other.example/answer/456"), null);
+});
+
+test("句界拒绝从词中间截断，并按指定命中位置扩到标点或空格", () => {
+  const source = "我感觉通勤变远了。 后来换了工作 现在走路就到了";
+  assert.equal(sentenceAligned(source, "觉通勤变远了。"), false);
+  assert.equal(sentenceAligned(source, "我感觉通勤变远"), false);
+  assert.equal(sentenceAligned(source, "我感觉通勤变远了。"), true);
+  assert.equal(sentenceAligned(source, "后来换了工作"), true);
+  assert.equal(sentenceAligned(source, "后来换了工作！"), false);
+  assert.equal(sentenceAligned("我感觉到了。 觉到了", "觉到了"), true);
+  assert.deepEqual(expandToSentence(source, "觉通勤变远"), { quote: "我感觉通勤变远了。", start: 0, end: 9 });
+  const start = source.indexOf("后来");
+  assert.deepEqual(expandToSentence(source, "换了工"), { quote: "后来换了工作", start, end: start + 6 });
+  assert.equal(expandToSentence(source, "我发财了。"), null);
 });
