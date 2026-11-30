@@ -993,21 +993,27 @@ function enrichSnapshot(preset, payload, allowedTags, { local = false } = {}) {
   const { graph, cards: enriched } = buildGraph({ outline: preset, cards, sourcesById, tags: allowedTags });
   const next = {
     ...payload,
-    assessments: payload.assessments.map((assessment, index) => {
-      const { tags, span, contextBefore, contextAfter, transition, outcome, conditions, factors, counterExampleId } = enriched[index];
-      return { ...assessment, tags, span, contextBefore, contextAfter, transition, outcome, conditions, factors, counterExampleId };
+    assessments: payload.assessments.map(({ outcome: _outcome, ...assessment }, index) => {
+      const { tags, span, contextBefore, contextAfter, transition, conditions, factors, counterExampleId } = enriched[index];
+      return { ...assessment, tags, span, contextBefore, contextAfter, transition, conditions, factors, counterExampleId };
     }),
     graph
   };
-  const checked = assembleJourney(preset, sources, next.assessments, next.synthesis, allowedTags);
+  const checked = assembleJourney(preset, sources, next.assessments, next.synthesis, allowedTags, undefined, { prepared: true });
   const checkedById = new Map(checked.cards.map((card) => [card.id, card]));
   if (checked.funnel.dropped_mismatch || checked.cards.length !== cards.length ||
       ["a", "b"].some((path) => checked.coverage[path] < 2) || enriched.some((card) =>
     checkedById.get(card.id)?.text !== card.text ||
     (card.transition && !checkedById.get(card.id)?.transition?.to_evidence)
   )) throw new Error(`${preset.id} 快照渲染前的卡片核对失败`);
+  const layers = new Set(graph.edges.map(({ layer }) => layer));
+  const outcomeEdges = graph.edges.filter(({ layer }) => layer === "card_to_outcome");
   if (graph.conditions.length !== 4 || graph.factors.length < 5 || graph.factors.length > 8 ||
-      graph.outcomes.length !== 4 || new Set(graph.edges.map(({ layer }) => layer)).size !== 3 ||
+      graph.outcomes.length !== 4 || !layers.has("cond_to_factor") || !layers.has("factor_to_card") ||
+      layers.size !== (outcomeEdges.length ? 3 : 2) ||
+      outcomeEdges.length !== enriched.filter(({ outcome }) => outcome !== null).length ||
+      new Set(outcomeEdges.map(({ source }) => source)).size !== outcomeEdges.length ||
+      outcomeEdges.some(({ source, target }) => checkedById.get(source)?.outcome !== target) ||
       enriched.some(({ tags, counterExampleId }) => !tags.length || !counterExampleId)) {
     throw new Error(`${preset.id} 图谱层、标签或反例配对不完整`);
   }
@@ -1025,11 +1031,9 @@ function enrichSnapshot(preset, payload, allowedTags, { local = false } = {}) {
 
 function printSnapshotStats(id, { graph, assessments, funnel_raw: funnel }) {
   const dual = assessments.filter(({ transition }) => transition?.from_evidence && transition?.to_evidence).length;
-  const paired = assessments.filter(({ counterExampleId }) => counterExampleId).length;
-  const total = assessments.length;
-  console.log(`${id}：${total} 张卡，${graph.conditions.length} 个条件轴，${graph.factors.length} 个变数，` +
-    `${graph.outcomes.length} 个结局，${graph.edges.length} 条带权边，` +
-    `${dual} 条双端改道（${dual * 2} 段切片），反例配对 ${paired}/${total}（${(100 * paired / total).toFixed(1)}%）。`);
+  const classified = graph.edges.filter(({ layer }) => layer === "card_to_outcome").length;
+  console.log(`${id}：${assessments.length} 张卡，${graph.conditions.length} 个条件轴，${graph.factors.length} 个变数，` +
+    `${graph.edges.length} 条带权边（${classified} 条旧图结局连线），${dual} 条双端改道（${dual * 2} 段切片）。`);
   console.log(`  去重检索 ${funnel.read}，预筛 ${funnel.pre_filtered} → ${funnel.prefilter_kept}，` +
     `核对通过 ${funnel.verified}，保留 ${funnel.kept}（${funnel.scope}）。`);
 }

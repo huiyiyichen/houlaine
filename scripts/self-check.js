@@ -4,8 +4,8 @@ import { fileURLToPath } from "node:url";
 import { understand } from "../server/journey.js";
 import { draft, interview } from "../server/later.js";
 import { loadPrepared } from "../server/prepared.js";
-import { presets, stageNames } from "../server/presets.js";
-import { contentKey, plainExcerpt, verifiedQuote, zhihuUrl } from "../server/verify.js";
+import { presets, stageNames, undatedStageName } from "../server/presets.js";
+import { contentKey, plainExcerpt, sentenceAligned, sentenceCount, verifiedQuote, zhihuUrl } from "../server/verify.js";
 
 const projectRoot = fileURLToPath(new URL("..", import.meta.url));
 const cacheDir = join(projectRoot, "cache", "crossroads");
@@ -256,6 +256,7 @@ async function checkPreparedCards(prepared, rawSnapshots) {
   let totalCards = 0;
   let verifiedRoles = 0;
   let totalGaps = 0;
+  let totalPins = 0;
 
   for (const preset of presets) {
     const result = prepared.get(preset.id);
@@ -286,6 +287,25 @@ async function checkPreparedCards(prepared, rawSnapshots) {
     const assessmentsByCardId = new Map(
       (raw.assessments ?? []).map((item) => [String(item.key ?? "").replace(":", "-"), item])
     );
+    const concernKeys = new Set(result.concerns.map(({ key }) => key));
+    if (concernKeys.size < 3 || concernKeys.size > 4 || concernKeys.size !== result.concerns.length ||
+        result.concerns.some(({ key, label }) => label !== key || !allowedTags.has(key))) {
+      sec.failures.push(`路口 ${preset.id} 的关注点未对应 3 到 4 个各不相同的追问标签`);
+    }
+    const placed = new Map();
+    for (const pin of result.tree.pins) {
+      totalPins++;
+      if (!pin.cardIds.length || pin.parent.type !== "trunk" || pin.labelByAI || pin.origin !== "preset") {
+        sec.failures.push(`路口 ${preset.id} 图钉 ${pin.id} 未按预置规则分组`);
+      }
+      for (const id of pin.cardIds) {
+        if (placed.has(id) || !assessmentsByCardId.has(id)) {
+          sec.failures.push(`路口 ${preset.id} 图钉 ${pin.id} 重复或错误引用卡片 ${id}`);
+        }
+        placed.set(id, pin);
+      }
+    }
+    if (placed.size !== result.cards.length) sec.failures.push(`路口 ${preset.id} 树中卡片数量不一致`);
 
     const countA = result.cards.filter((c) => c.path === "a").length;
     const countB = result.cards.filter((c) => c.path === "b").length;
@@ -318,6 +338,34 @@ async function checkPreparedCards(prepared, rawSnapshots) {
       }
       if (Array.from(card.text).length > 240) {
         sec.failures.push(`路口 ${preset.id} 卡片 ${card.id} 原话长度超过 240 字`);
+      }
+      const excerpt = plainExcerpt(source.ContentText);
+      if (!sentenceAligned(excerpt, card.text)) {
+        sec.failures.push(`路口 ${preset.id} 卡片 ${card.id} 正文未按原话句界切片`);
+      }
+      const pin = placed.get(card.id);
+      if (pin?.path !== card.path || pin?.label !== (stageNames[card.stage] ?? undatedStageName)) {
+        sec.failures.push(`路口 ${preset.id} 卡片 ${card.id} 的图钉缺失或路线、阶段不匹配`);
+      }
+      if (!sentenceAligned(excerpt, card.event?.quote) ||
+          (assessment?.event === undefined && !card.event.quote.includes(card.text))) {
+        sec.failures.push(`路口 ${preset.id} 卡片 ${card.id} 的事件未按原话句界切片`);
+      }
+      if (assessment?.later == null ? card.later !== null :
+        card.later && (!sentenceAligned(excerpt, card.later.quote) ||
+          excerpt.indexOf(card.later.quote) < excerpt.indexOf(card.event.quote) + card.event.quote.length)) {
+        sec.failures.push(`路口 ${preset.id} 卡片 ${card.id} 的后来没有原话依据或顺序不符`);
+      }
+      if (!Array.isArray(assessment?.concerns) && card.concerns.length !== 0) {
+        sec.failures.push(`路口 ${preset.id} 卡片 ${card.id} 缓存缺少模型关注点，卡片关注点应为空`);
+      }
+      for (const { key, quote } of card.concerns) {
+        if (!concernKeys.has(key) || !sentenceAligned(excerpt, quote) || sentenceCount(quote) !== 1) {
+          sec.failures.push(`路口 ${preset.id} 卡片 ${card.id} 的关注点没有单句原话`);
+        }
+      }
+      if (Object.hasOwn(assessment ?? {}, "outcome") || card.outcome === "steady") {
+        sec.failures.push(`路口 ${preset.id} 卡片 ${card.id} 含旧结局标记或无依据的走顺分类`);
       }
 
       // 2) 知乎链接合法性
@@ -371,6 +419,7 @@ async function checkPreparedCards(prepared, rawSnapshots) {
     sec.failures.push(`预置卡片总数不足（当前 ${totalCards} 张，预期 >= 22 张）`);
   }
   sec.notes.push(`累计逐字核对 ${totalCards} 张卡片（其中 ${verifiedRoles} 张含核对身份，其余诚实留空）、${totalGaps} 处空白段`);
+  sec.notes.push(`核对 ${totalPins} 枚预置图钉的归属、卡片正文和新引文句界、关注点及旧结局标记`);
   return sec;
 }
 

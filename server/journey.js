@@ -1,10 +1,11 @@
-import { alignQuote } from "./aligner.js";
+import { alignEvidence, alignQuote } from "./aligner.js";
 import { AppError } from "./errors.js";
 import { buildGraph, inferOutcome, mergeGraphPatch, verifyDualTransition } from "./graph.js";
 import { stageNames, undatedStageName } from "./presets.js";
 import { rankSources } from "./ranker.js";
 import { boundaries, enforceRisk, screenRisk } from "./risk.js";
-import { plainExcerpt, verifiedQuote, zhihuUrl } from "./verify.js";
+import { buildTree, groupByStage } from "./tree.js";
+import { expandToSentence, plainExcerpt, sentenceCount, verifiedQuote, zhihuUrl } from "./verify.js";
 import { normalizeSources } from "./zhihu.js";
 
 const UNDATED_STAGE = 4;
@@ -13,6 +14,7 @@ const EXTRACT_BATCH_SIZE = 8;
 const VERIFY_BATCH_SIZE = 8;
 const MIN_QUOTE_LENGTH = 22;
 const MAX_QUOTE_LENGTH = 280;
+const PRESET_QUOTE_LIMITS = { minimum: 30, maxLength: 240 };
 const MIN_TRANSITION_EVIDENCE_LENGTH = 12;
 const MAX_TRANSITIONS = 4;
 const REFILL_MIN_PER_PATH = 5;
@@ -668,7 +670,7 @@ export async function understand(situation, llm, signal) {
     "3) 优先围绕真正拉开过来人经历差异的维度发问：如经济独立与家庭收入压力、是否跨专业或转方向、手头已有机会或保底去向的满意度、更看重短期回报还是长期平台与城市节奏、备考或试错成本承受度、对导师或目标岗位的了解程度；" +
     '4) 共 2 到 3 道题，每题 3 到 4 个选项；选项必须互斥、具体、接地气、正面直接回答题干，绝不出现「看能不能考上」「看情况」这类答非所问的选项；中性兜底最多留 1 个（如「说不清」「还没想好」且 tag 必须为 null）。示例问题 {"ask":"家里或自己现在急着挣钱吗？","options":[' +
     '{"label":"希望尽快经济独立","tag":"经济压力"},{"label":"能支撑两三年过渡","tag":"有缓冲期"},{"label":"说不清","tag":null}]}。' +
-    "tag 只用于相似度排序（2 到 8 字），中性回答用 null。" +
+    "tag 用于相似度排序和地图上的关注点开关（2 到 8 字），中性回答用 null。" +
     "queries 每条路输出 3 条刻意覆盖不同时间阶段、简短接地气的知乎搜索词（每条 2 到 4 个词空格分隔，8 到 24 字，不写长句不加括号；路名抽象时落到具体常见行业/去向词）：" +
     "第 1 条偏做决定与前期（第 0 到 2 年或短周期初期）：结合该路自然搭配前期词（如 刚选择/刚决定/第一年/头两年/刚入职/备考/研一研二/裸辞休息/半年后 + 真实经历/亲身经历）；" +
     "第 2 条偏中后期（第 3 到 5 年以后，短周期如 gap 或情感话题用半年后/一年后/回来找工作）：结合该路搭配中后期词（如 毕业后/工作几年/几年后/后来怎么样/现状）；" +
@@ -704,7 +706,7 @@ export async function understand(situation, llm, signal) {
   }
   enforceRisk(screenRisk(a + " " + b));
 
-  let questions = list(result.questions).slice(0, 3).map((item) => {
+  const questions = list(result.questions).slice(0, 3).map((item) => {
     const seenLabels = new Set();
     const options = [];
     for (const option of list(item?.options)) {
@@ -843,11 +845,10 @@ function quoteCharacters(value) {
   return cleanModelQuote(plainExcerpt(value)).replace(/[\p{P}\s]/gu, "");
 }
 
-function alignCardQuote(excerpt, quote, strictQuality) {
+function alignCardQuote(excerpt, quote, strictQuality, limits) {
   const candidate = cleanModelQuote(plainExcerpt(quote));
   const length = Array.from(candidate).length;
-  if (length < MIN_QUOTE_LENGTH || length > MAX_QUOTE_LENGTH) return null;
-  const limits = { minimum: MIN_QUOTE_LENGTH, maxLength: MAX_QUOTE_LENGTH };
+  if (length < limits.minimum || length > limits.maxLength) return null;
   const aligned = alignQuote(excerpt, quote, { ...limits, expandSentence: false });
   if (!aligned || aligned.score !== 1) return null;
   if (aligned.method === "exact" && (!strictQuality || isCleanSentenceBoundary(aligned.text))) return aligned;
@@ -857,8 +858,55 @@ function alignCardQuote(excerpt, quote, strictQuality) {
   return expanded && quoteCharacters(expanded.text) === quoteCharacters(candidate) ? expanded : aligned;
 }
 
-function collectVerifiedCards(outline, sources, assessments, tags, { maxPerPath = MAX_CARDS_PER_PATH, strictQuality = false } = {}) {
+function journeyConcerns(outline, tags) {
+  const rows = list(outline.questions).map(({ options }) => list(options).map(({ tag }) => tag)
+    .filter((tag) => typeof tag === "string" && tag.trim()));
+  const options = Array.from({ length: Math.max(0, ...rows.map(({ length }) => length)) },
+    (_, index) => rows.map((row) => row[index])).flat();
+  const preferred = list(outline.conditions).map(({ mappedTag }) => mappedTag);
+  return unique([...preferred, ...tags, ...options]).filter((tag) => tag && options.includes(tag))
+    .slice(0, 4).map((tag) => ({ key: tag, label: tag }));
+}
+
+function alignedSentence(excerpt, candidate) {
+  const quote = candidate?.quote ?? candidate;
+  if (typeof quote !== "string" || !/[\p{L}\p{N}]/u.test(quote)) return null;
+  const aligned = alignEvidence(excerpt, quote, { minimum: 1, maxLength: excerpt.length });
+  if (aligned?.score !== 1) return null;
+  const span = expandToSentence(plainExcerpt(excerpt), aligned.text, aligned.span.start);
+  return span && verifiedQuote(excerpt, span.quote, 1) === span.quote ? span : null;
+}
+
+function cardTreeFields(excerpt, assessment, aligned, concernDefs) {
+  const candidate = alignedSentence(excerpt, assessment.event);
+  const event = candidate && sentenceCount(candidate.quote) <= 2
+    ? candidate : { quote: aligned.text, ...aligned.span };
+  const later = alignedSentence(excerpt, assessment.later);
+  const concerns = [];
+  const evidence = list(assessment.concerns);
+  for (const { key } of concernDefs) {
+    for (const item of evidence) {
+      if (item?.key !== key) continue;
+      const span = alignedSentence(excerpt, item.quote);
+      if (!span || sentenceCount(span.quote) !== 1) continue;
+      concerns.push({ key, quote: span.quote });
+      break;
+    }
+  }
+  return {
+    event: { quote: event.quote },
+    later: later && later.start >= event.end ? { quote: later.quote } : null,
+    concerns
+  };
+}
+
+function collectVerifiedCards(
+  outline, sources, assessments, tags,
+  { maxPerPath = MAX_CARDS_PER_PATH, strictQuality = false, prepared = false } = {}
+) {
   const byKey = new Map(sources.map((source) => [source.key, source]));
+  const concernDefs = journeyConcerns(outline, tags);
+  const quoteLimits = prepared ? PRESET_QUOTE_LIMITS : { minimum: MIN_QUOTE_LENGTH, maxLength: MAX_QUOTE_LENGTH };
   const seen = new Set();
   const funnel = {
     read: sources.length,
@@ -882,10 +930,19 @@ function collectVerifiedCards(outline, sources, assessments, tags, { maxPerPath 
       funnel.dropped_no_story++;
       continue;
     }
-    const aligned = alignCardQuote(source.excerpt, assessment.quote, strictQuality);
-    if (!aligned) {
+    let aligned = alignCardQuote(source.excerpt, assessment.quote, strictQuality, quoteLimits);
+    if (!aligned || (strictQuality && !isCleanSentenceBoundary(aligned.text))) {
       funnel.dropped_mismatch++;
       continue;
+    }
+    const whole = expandToSentence(plainExcerpt(source.excerpt), aligned.text, aligned.span.start);
+    if (whole?.quote !== aligned.text) {
+      aligned = whole && alignQuote(source.excerpt, whole.quote, { ...quoteLimits, expandSentence: false });
+      if (!aligned || aligned.text !== whole.quote || aligned.span.start !== whole.start ||
+          (strictQuality && !isCleanSentenceBoundary(aligned.text))) {
+        funnel.dropped_mismatch++;
+        continue;
+      }
     }
     const { text, span, contextBefore, contextAfter } = aligned;
     if (
@@ -897,21 +954,15 @@ function collectVerifiedCards(outline, sources, assessments, tags, { maxPerPath 
       funnel.dropped_no_story++;
       continue;
     }
-    if (strictQuality && !isCleanSentenceBoundary(text)) {
-      funnel.dropped_mismatch++;
-      continue;
-    }
     const role = sanitizeBadge(source.badge) || sanitizeRoleFromText(source.excerpt, assessment.role_from_text);
     const clippedTags = unique(list(assessment.tags).filter((tag) => tags.includes(tag)));
     const transition = verifyTransition(assessment.transition, source, outline);
-    let outcome = assessment.outcome;
-    if ((outcome === "switched" && !transition) || (outcome === "regret" && !hasAffirmativeRegret(text))) outcome = undefined;
     verifiedCards.push({
       id: source.key.replace(":", "-"), path, stage, text, span, contextBefore, contextAfter, role, author: source.author,
       votes: source.votes, year: source.year, url: source.url, tags: clippedTags,
+      ...cardTreeFields(source.excerpt, assessment, aligned, concernDefs),
       conditions: assessment.conditions,
       factors: assessment.factors,
-      outcome,
       ...(transition ? { transition } : {})
     });
   }
@@ -989,7 +1040,9 @@ export function assembleJourney(
   map.transitions = buildMapTransitions(cards);
   return {
     title: outline.title, paths: outline.paths, funnel, coverage, stages,
-    cards: omitEmptyTransitions(enriched), graph, gaps, map, generated_at: generatedAt
+    cards: omitEmptyTransitions(enriched), graph, gaps, map, generated_at: generatedAt,
+    concerns: journeyConcerns(outline, tags),
+    tree: buildTree({ cards: enriched, groups: options?.groups, origin: options?.prepared ? "preset" : "live" })
   };
 }
 
@@ -1026,14 +1079,15 @@ async function extractExperiences(outline, sources, tags, llm, signal, { onBatch
     "严格排除 is_first_person=false：媒体人物特稿或第三人称人物传记（如「1992年，某人毕业成为老师，他今年56岁…」）、" +
     "读者来信或网友投稿答疑专栏（如「XX老师：我去年毕业……——署名」「网友投稿/读者来信」）、" +
     "「我身边/我朋友/我同事」或营销合集（如「宝子们我整理了身边不同选择的经历」）等转述他人经历、纯外行纸上谈兵、毫无亲身背景的泛泛说教、培训机构/卖课/招生引流广告、纯新闻转述。" +
-    '输出 {items:[{key,is_first_person,path,stage,quote,role_from_text,tags,outcome,conditions,factors,transition}]}。每个输入 key 都返回一个 item。' +
+    '输出 {items:[{key,is_first_person,path,stage,quote,event,later,concerns,role_from_text,tags,conditions,factors,transition}]}。每个输入 key 都返回一个 item。' +
     "path 只能是 a/b/null：只要作者真实走过对应路线或在路线涵盖的行业/岗位一线亲身从业就归入对应 a 或 b（正文未重复路名时可结合同条 title 问题语境判断路线），实在无法判断才填 null。" +
     "stage 严格按 stageMap 的数字键填写：0=做决定那年/备考起步/刚入职入学不到1年，1=第1到2年（如工作一两年、研一研二、博一博二、走上这条路头两年），2=第3到4年（如工作三四年、研三或毕业前后），3=5年以后，4=没提具体年份的讲述，null=不是亲身经历或路线不清。" +
     "关键规则：不能根据文章发布年份或问题 title 推算工龄或阶段；如果作者确实是一线从业者或亲身走过该路，但 excerpt 正文里没写具体干了几年，请诚实填 stage=4，不要因为没写年份就填 null 丢掉！" +
     "quote 从同一个 excerpt 逐字复制连续的 1 到 3 句完整话（25-240字，必须以完整句末标点如。！？结尾，绝不截断在半句话里），不改字、不拼接、不自己加引号或省略号。" +
     "严禁只截取开篇导语或广告话术（如「作为XX我想说说亲身感受，下面我来聊聊…」），必须提取讲具体亲身经历、日常处境或得失的实质片段；若摘要全篇只有导语无实质内容则填 is_first_person=false。" +
     "role_from_text 仅限原文明确自述的 3 到 14 字简短身份短语（如「十年乡镇公务员」「小学美术老师」「芯片制造一线」），严禁提取完整句子、带标点感叹句或他人身份（如同事/朋友），找不到就填 null。tags 从输入标签选择。" +
-    'outcome 填 steady（走顺或留下）、struggle（仍在拉扯）、regret（明确后悔）、switched（有双端改道证据），原文没有交代则填 null。' +
+    'event 是作者在这条路上实际碰到的事，用同一 excerpt 的 1 到 2 句连续原话。later 是同一作者接着发生的事，必须在 event 之后且不重叠；原文没写后来就填 null。两项用 {quote:原话}。' +
+    'concerns 用 [{key,quote}]，key 从输入 concerns 选择。每项只抄同一 excerpt 中确切提到这件事的一句，禁止整段重贴。没有证据用空数组。' +
     'conditions 用输入的条件 id 做键，值为 {weight:0到1之间的数字,evidence:原文连续片段}，没有证据的轴省略。' +
     'factors 填最多三项 [{id,label,evidence}]，用简短、可复用的 id 和具体中文标签，每项须有同一条 excerpt 中的连续原文。' +
     'transition 仅在同一位作者亲身走过一条路后又转向另一条路时填写：{from:"a"或"b",to:"b"或"a",summary:"8到30字客观改道经过",from_evidence:"证明起点路的连续原话",to_evidence:"证明转向终点路的连续原话",evidence:"若有能证明整个改道的≥12字连续原话则附上"}。缺少任一端证据则填 null。' +
@@ -1041,7 +1095,8 @@ async function extractExperiences(outline, sources, tags, llm, signal, { onBatch
   const sections = await runBatches(chunks, async (batch) => {
     const inputSources = batch.map(({ key, title, excerpt }) => ({ key, title, excerpt: excerpt.slice(0, 1800) }));
     const section = await llm.json(instructions, {
-      paths: outline.paths, stageMap, tags, conditions, sources: inputSources, ...(focus ? { focus } : {})
+      paths: outline.paths, stageMap, tags, conditions, concerns: journeyConcerns(outline, tags),
+      sources: inputSources, ...(focus ? { focus } : {})
     }, signal);
     signal?.throwIfAborted();
     const batchKeys = new Set(batch.map(({ key }) => key));
@@ -1050,6 +1105,32 @@ async function extractExperiences(outline, sources, tags, llm, signal, { onBatch
     return items;
   }, signal);
   return sections.flat();
+}
+
+async function groupJourneyCards(cards, llm, signal) {
+  const routes = await Promise.all(["a", "b"].map(async (path) => {
+    const routeCards = cards.filter((card) => card.path === path);
+    if (!routeCards.length) return [];
+    try {
+      const response = await llm.json(
+        '把同一路上碰到相近事情的卡片分组。只用输入的 id 和 event 原话归纳，输出 {"groups":[{"label":"最多8个字","cardIds":["卡片id"]}]}。' +
+        "同一张卡最多进一组；不确定的卡不要硬分；组名只概括原话里的事。",
+        { path, events: routeCards.map(({ id, event }) => ({ id, event })) },
+        signal
+      );
+      signal?.throwIfAborted();
+      const groups = list(Array.isArray(response) ? response : response?.groups)
+        .map(({ label, cardIds }) => ({ path, label, cardIds }));
+      const assigned = new Set(groups.flatMap(({ cardIds }) => cardIds));
+      const complete = [...groups, ...groupByStage(routeCards.filter(({ id }) => !assigned.has(id)))];
+      buildTree({ cards: routeCards, groups: complete });
+      return complete;
+    } catch {
+      signal?.throwIfAborted();
+      return groupByStage(routeCards);
+    }
+  }));
+  return routes.flat();
 }
 
 async function runSearchBatch(
@@ -1301,8 +1382,8 @@ export async function buildJourney(outline, tags, zhihu, llm, progress = () => {
     trimmed: checked.funnel.trimmed,
     a: checked.cards.filter((card) => card.path === "a").length
   });
-  const finish = (synthesis) => {
-    const journey = assembleJourney(outline, sources, grounded, synthesis, tags, undefined, { strictQuality: true });
+  const finish = (synthesis, groups) => {
+    const journey = assembleJourney(outline, sources, grounded, synthesis, tags, undefined, { strictQuality: true, groups });
     journey.funnel.read = seenSearchKeys.size;
     // 首轮排序前的规模，用来区分首轮预筛和后续补捞。
     journey.funnel.pre_filtered = initialCount;
@@ -1316,7 +1397,7 @@ export async function buildJourney(outline, tags, zhihu, llm, progress = () => {
   const { graph: synthesisGraph, cards: synthesisCards } = buildGraph({
     outline, cards: checked.cards, sourcesById: indexSourcesByCardId(sources), tags
   });
-  const synthesis = await llm.json(
+  const [synthesis, groups] = await Promise.all([llm.json(
     "根据已核对的原话和卡片 id 写中文岔路口经验地图。严格输出以下 JSON 结构示例：" +
     '{"stages":[{"id":1,"narration":"第三人称简短旁白，只概括 id=1 这一阶段的讲述。","from":["answer-101"]}],' +
     '"map":{"a":[{"text":"来自路a亲身讲述的具体提醒或值得提前想清的问题。","from":["answer-101","answer-102"]}],' +
@@ -1336,8 +1417,8 @@ export async function buildJourney(outline, tags, zhihu, llm, progress = () => {
       cards: synthesisCards.map(({ id, path, stage, text, factors }) => ({ id, path, stage, text, factors }))
     },
     signal
-  );
-  return finish(synthesis);
+  ), groupJourneyCards(checked.cards, llm, signal)]);
+  return finish(synthesis, groups);
 }
 
 function branchFocus(journey, request) {

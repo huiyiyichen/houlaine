@@ -49,7 +49,8 @@ if (!preset || !inputFile) {
       evidence.assessments,
       evidence.synthesis,
       tags,
-      evidence.generated_at
+      evidence.generated_at,
+      { prepared: true }
     );
     const counts = ["a", "b"].map((path) => result.cards.filter((card) => card.path === path).length);
     const missingTags = result.cards.filter((card) => !card.tags.length).map((card) => card.id);
@@ -97,6 +98,13 @@ if (!preset || !inputFile) {
       }
       process.exitCode = 1;
     } else {
+      for (const assessment of evidence.assessments) delete assessment.outcome;
+      if (Array.isArray(evidence.graph?.edges)) {
+        evidence.graph.edges = [
+          ...evidence.graph.edges.filter(({ layer }) => layer !== "card_to_outcome"),
+          ...result.graph.edges.filter(({ layer }) => layer === "card_to_outcome")
+        ];
+      }
       await mkdir(directory, { recursive: true });
       const temporary = new URL(id + "." + process.pid + ".tmp", directory);
       await writeFile(temporary, JSON.stringify(evidence, null, 2) + "\n", { flag: "wx" });

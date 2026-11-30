@@ -76,11 +76,10 @@ export function verifyDualTransition(rawTransition, rawExcerpt, outline) {
 }
 
 export function inferOutcome(card) {
-  if (OUTCOMES.some(({ id }) => id === card.outcome)) return card.outcome;
   if (hasTransitionProof(card.transition)) return "switched";
   if (hasAffirmativeRegret(card.text)) return "regret";
   const text = (card.text ?? "").replace(/(?:没有|不再)(?:任何)?(?:压力|焦虑|迷茫|失眠)/gu, "");
-  return STRUGGLE.test(text) ? "struggle" : "steady";
+  return STRUGGLE.test(text) ? "struggle" : null;
 }
 
 function hasTransitionProof(transition) {
@@ -230,7 +229,8 @@ function pairCounterExamples(cards, conditions) {
     let best = -1;
     let counterExampleId = null;
     for (const [otherIndex, other] of cards.entries()) {
-      if (other.id === card.id || (other.path === card.path && other.outcome === card.outcome)) continue;
+      if (other.id === card.id ||
+          (other.path === card.path && (!card.outcome || !other.outcome || other.outcome === card.outcome))) continue;
       const right = vectors[otherIndex];
       const dot = left.weights.reduce((sum, weight, axis) => sum + weight * right.weights[axis], 0);
       const cosine = left.norm && right.norm ? dot / (left.norm * right.norm) : 0;
@@ -253,7 +253,7 @@ function buildEdges(conditions, factors, cards) {
   const factorEdges = cards.flatMap((card) => card.factors.map(({ id }) => ({
     layer: "factor_to_card", source: id, target: card.id, path: card.path, weight: round(1 / Math.sqrt(card.factors.length))
   })));
-  const outcomeEdges = cards.map(({ id, path, outcome }) => ({
+  const outcomeEdges = cards.filter(({ outcome }) => outcome !== null).map(({ id, path, outcome }) => ({
     layer: "card_to_outcome", source: id, target: outcome, path, weight: 1
   }));
   return [...conditionEdges, ...factorEdges, ...outcomeEdges];

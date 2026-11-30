@@ -3,6 +3,7 @@ import { alignQuote } from "./aligner.js";
 import { buildGraph } from "./graph.js";
 import { assembleJourney } from "./journey.js";
 import { presets } from "./presets.js";
+import { buildTree } from "./tree.js";
 import { normalizeSources, shanghaiYear } from "./zhihu.js";
 import { plainExcerpt, verifiedQuote, zhihuUrl } from "./verify.js";
 
@@ -45,7 +46,7 @@ export async function loadPrepared(cacheDirectory = cacheRoot) {
     }
     const sources = normalizeSources(input.sources);
     const tags = preset.questions.flatMap(({ options }) => options.map(({ tag }) => tag).filter(Boolean));
-    const result = assembleJourney(preset, sources, input.assessments, input.synthesis, tags, input.generated_at);
+    const result = assembleJourney(preset, sources, input.assessments, input.synthesis, tags, input.generated_at, { prepared: true });
     const captured = new Set(input.search_keys);
     if (sources.every((source) => captured.has(source.key))) result.funnel.read = captured.size;
     if (!["a", "b"].every((path) => result.cards.some((card) => card.path === path))) continue;
@@ -70,13 +71,13 @@ export async function loadPrepared(cacheDirectory = cacheRoot) {
       const hasDualEvidence = rawTransition?.from_evidence != null || rawTransition?.to_evidence != null;
       return {
         ...card, ...metadata,
-        outcome: card.outcome ?? assessment?.outcome,
         conditions: card.conditions ?? assessment?.conditions,
         factors: card.factors ?? assessment?.factors,
         transition: hasDualEvidence ? { ...rawTransition, ...card.transition } : card.transition
       };
     });
     Object.assign(result, buildGraph({ outline: preset, cards, rawGraph: input.graph ?? null, sourcesById, tags }));
+    result.tree = buildTree({ cards: result.cards, origin: "preset" });
 
     if (input.funnel_raw && typeof input.funnel_raw === "object" && !Array.isArray(input.funnel_raw)) {
       const { read, first_person, kept } = result.funnel;
