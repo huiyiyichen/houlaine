@@ -5,7 +5,7 @@ import { assembleJourney } from "./journey.js";
 import { presets } from "./presets.js";
 import { buildTree } from "./tree.js";
 import { normalizeSources, shanghaiYear } from "./zhihu.js";
-import { plainExcerpt, verifiedQuote, zhihuUrl } from "./verify.js";
+import { plainExcerpt, QUOTE_SEPARATOR, verifiedQuote, zhihuUrl } from "./verify.js";
 
 const cacheRoot = new URL("../cache/crossroads/", import.meta.url);
 const FOLLOW_UP_RE = /后来呢|求后续|蹲.{0,4}后续|有后续|后续如何|后来怎么/u;
@@ -93,7 +93,7 @@ export async function loadPrepared(cacheDirectory = cacheRoot) {
       const url = zhihuUrl(source?.Url);
       const followUps = (source?.CommentInfoList ?? [])
         .map((entry) => plainExcerpt(entry?.Content))
-        .filter((content) => content && FOLLOW_UP_RE.test(content));
+        .filter((content) => FOLLOW_UP_RE.test(content) && !QUOTE_SEPARATOR.test(content));
       if (quote && url) {
         opening = {
           quote,

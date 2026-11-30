@@ -65,3 +65,44 @@ test("空白句界保留否定词和年份，支持汉字、右括号及句末�
   assert.equal(sentenceCount(`${negation} ${year}`), 2);
   assert.equal(sentenceCount("进入了社会 但现在又有了新想法。"), 2);
 });
+
+test("空白前紧挨的三个字内有否定字时，后半句不能单独引用", () => {
+  for (const [source, quote] of [
+    ["我从来没有 后悔过读博。", "后悔过读博。"],
+    ["说实话我现在并不会 后悔读博。", "后悔读博。"],
+    ["我起初没想到 后来真的会留下。", "后来真的会留下。"]
+  ]) {
+    assert.equal(sentenceAligned(source, quote), false);
+    assert.equal(sentenceAligned(source, source.slice(0, source.indexOf(" "))), false);
+    assert.deepEqual(expandToSentence(source, quote), { quote: source, start: 0, end: source.length });
+    assert.equal(sentenceCount(source), 1);
+  }
+  assert.equal(sentenceAligned("我过去不觉得累 后来换了工作。", "后来换了工作。"), true);
+});
+
+test("连续三个相同分隔符后能定位和扩句，引用不能带进去或跨过去", () => {
+  const before = "我以为自己会留在学校。";
+  const after = "2018年我搬到了上海，开始重新找工作。";
+  for (const symbol of "-=_*·—－") {
+    for (const [size, space] of [[3, ""], [5, " \n "]]) {
+      const separator = symbol.repeat(size);
+      const prefix = before + separator + space;
+      const source = prefix + after;
+      assert.equal(sentenceAligned(source, after), true, symbol);
+      assert.deepEqual(expandToSentence(source, "搬到了上海"), { quote: after, start: prefix.length, end: source.length });
+      assert.equal(sentenceAligned(source, source), false);
+      assert.equal(verifiedQuote(source, source, 1), null);
+      assert.equal(expandToSentence(source, source), null);
+      if (!space) {
+        const clipped = symbol.repeat(2) + after;
+        assert.equal(sentenceAligned(source, clipped), false);
+        assert.equal(expandToSentence(source, clipped), null);
+      }
+    }
+  }
+  for (const separator of ["--", "-=_"]) {
+    const source = before + separator + after;
+    assert.equal(sentenceAligned(source, after), false);
+    assert.equal(verifiedQuote(source, source, 1), source);
+  }
+});

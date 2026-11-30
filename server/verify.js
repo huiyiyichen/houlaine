@@ -1,6 +1,7 @@
 const entities = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: "\u00a0" };
 const SENTENCE_PUNCTUATION = /[。！？!?…；;~～]/u;
 const WHITESPACE = /\s/u;
+export const QUOTE_SEPARATOR = /([-=_*·—－])\1{2,}/u;
 
 export function plainExcerpt(value) {
   if (typeof value !== "string") return "";
@@ -18,13 +19,21 @@ export function plainExcerpt(value) {
 
 export function verifiedQuote(source, quote, minimum = 30) {
   const text = plainExcerpt(quote);
-  if (Array.from(text).length < minimum || /<[^>]*>/.test(text)) return null;
+  if (Array.from(text).length < minimum || /<[^>]*>/.test(text) || QUOTE_SEPARATOR.test(text)) return null;
   return plainExcerpt(source).includes(text) ? text : null;
+}
+
+function separatorEndsAt(excerpt, index) {
+  return index >= 2 && QUOTE_SEPARATOR.test(excerpt.slice(index - 2, index + 1));
+}
+
+function insideSeparator(excerpt, index) {
+  return separatorEndsAt(excerpt, index) || separatorEndsAt(excerpt, index + 1) || separatorEndsAt(excerpt, index + 2);
 }
 
 function boundaryAt(excerpt, index) {
   const char = excerpt[index] ?? "";
-  if (SENTENCE_PUNCTUATION.test(char)) return true;
+  if (SENTENCE_PUNCTUATION.test(char) || separatorEndsAt(excerpt, index)) return true;
   if (!WHITESPACE.test(char)) return false;
 
   let left = index - 1;
@@ -33,22 +42,23 @@ function boundaryAt(excerpt, index) {
   while (right < excerpt.length && WHITESPACE.test(excerpt[right])) right++;
   const previous = excerpt[left] ?? "";
   const next = excerpt[right] ?? "";
-  if (SENTENCE_PUNCTUATION.test(previous)) return true;
-  const leftOk = (/\p{Script=Han}/u.test(previous) && !/[不没未别无非勿莫]/u.test(previous)) ||
-    /[”’」』）)】》]/u.test(previous);
-  return leftOk && !/[A-Za-z0-9]/u.test(next);
+  if (SENTENCE_PUNCTUATION.test(previous) || separatorEndsAt(excerpt, left)) return true;
+  const near = excerpt.slice(Math.max(0, left - 2), left + 1);
+  const leftOk = /[\p{Script=Han}”’」』）)】》]/u.test(previous);
+  return leftOk && !/[不没未别无非勿莫]/u.test(near) && !/[A-Za-z0-9]/u.test(next);
 }
 
 function startsSentence(excerpt, start) {
-  return start === 0 || boundaryAt(excerpt, start - 1);
+  return !insideSeparator(excerpt, start) && (start === 0 || boundaryAt(excerpt, start - 1));
 }
 
 function endsSentence(excerpt, end) {
-  return end === excerpt.length || boundaryAt(excerpt, end - 1) || boundaryAt(excerpt, end);
+  return !insideSeparator(excerpt, end - 1) &&
+    (end === excerpt.length || boundaryAt(excerpt, end - 1) || boundaryAt(excerpt, end));
 }
 
 export function sentenceAligned(excerpt, quote) {
-  if (!quote) return false;
+  if (!quote || QUOTE_SEPARATOR.test(quote)) return false;
   for (let start = excerpt.indexOf(quote); start !== -1; start = excerpt.indexOf(quote, start + 1)) {
     if (startsSentence(excerpt, start) && endsSentence(excerpt, start + quote.length)) return true;
   }
@@ -56,15 +66,18 @@ export function sentenceAligned(excerpt, quote) {
 }
 
 export function expandToSentence(excerpt, quote, start = excerpt.indexOf(quote)) {
-  if (!quote || start < 0 || !excerpt.startsWith(quote, start)) return null;
+  if (!quote || start < 0 || !excerpt.startsWith(quote, start) || QUOTE_SEPARATOR.test(quote)) return null;
   let end = start + quote.length;
+  if (insideSeparator(excerpt, start) || insideSeparator(excerpt, end - 1)) return null;
   const expand = !startsSentence(excerpt, start) || !endsSentence(excerpt, end);
   while (!startsSentence(excerpt, start)) start--;
   if (expand && !boundaryAt(excerpt, end - 1)) {
     while (end < excerpt.length && !boundaryAt(excerpt, end)) end++;
     if (SENTENCE_PUNCTUATION.test(excerpt[end] ?? "")) end++;
   }
-  return { quote: excerpt.slice(start, end), start, end };
+  const expanded = excerpt.slice(start, end);
+  return endsSentence(excerpt, end) && !QUOTE_SEPARATOR.test(expanded)
+    ? { quote: expanded, start, end } : null;
 }
 
 export function sentenceCount(quote) {

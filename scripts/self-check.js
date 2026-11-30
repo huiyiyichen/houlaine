@@ -5,7 +5,7 @@ import { understand } from "../server/journey.js";
 import { draft, interview } from "../server/later.js";
 import { loadPrepared } from "../server/prepared.js";
 import { presets, stageNames, undatedStageName } from "../server/presets.js";
-import { contentKey, plainExcerpt, sentenceAligned, sentenceCount, verifiedQuote, zhihuUrl } from "../server/verify.js";
+import { contentKey, plainExcerpt, QUOTE_SEPARATOR, sentenceAligned, sentenceCount, verifiedQuote, zhihuUrl } from "../server/verify.js";
 
 const projectRoot = fileURLToPath(new URL("..", import.meta.url));
 const cacheDir = join(projectRoot, "cache", "crossroads");
@@ -359,6 +359,16 @@ async function checkPreparedCards(prepared, rawSnapshots) {
       if (!Array.isArray(assessment?.concerns) && card.concerns.length !== 0) {
         sec.failures.push(`路口 ${preset.id} 卡片 ${card.id} 缓存缺少模型关注点，卡片关注点应为空`);
       }
+      const { evidence, from_evidence, to_evidence } = card.transition ?? {};
+      const displayedQuotes = [
+        card.text, card.contextBefore, card.contextAfter, card.event?.quote, card.later?.quote,
+        evidence, from_evidence, to_evidence,
+        ...card.concerns.map(({ quote }) => quote),
+        ...[...Object.values(card.conditions), ...card.factors].map(({ evidence }) => evidence)
+      ];
+      if (displayedQuotes.some((quote) => QUOTE_SEPARATOR.test(quote))) {
+        sec.failures.push(`路口 ${preset.id} 卡片 ${card.id} 的上屏引文包含分隔线`);
+      }
       for (const { key, quote } of card.concerns) {
         if (!concernKeys.has(key) || !sentenceAligned(excerpt, quote) || sentenceCount(quote) !== 1) {
           sec.failures.push(`路口 ${preset.id} 卡片 ${card.id} 的关注点没有单句原话`);
@@ -401,6 +411,12 @@ async function checkPreparedCards(prepared, rawSnapshots) {
       }
     }
 
+    for (const { card, evidence, from_evidence, to_evidence } of result.map.transitions) {
+      if ([evidence, from_evidence, to_evidence].some((quote) => QUOTE_SEPARATOR.test(quote))) {
+        sec.failures.push(`路口 ${preset.id} 地图改道 ${card} 的上屏引文包含分隔线`);
+      }
+    }
+
     // 5) 空白段检查：不含 waiting 且确实无卡片
     for (const gap of result.gaps) {
       totalGaps++;
@@ -419,7 +435,7 @@ async function checkPreparedCards(prepared, rawSnapshots) {
     sec.failures.push(`预置卡片总数不足（当前 ${totalCards} 张，预期 >= 22 张）`);
   }
   sec.notes.push(`累计逐字核对 ${totalCards} 张卡片（其中 ${verifiedRoles} 张含核对身份，其余诚实留空）、${totalGaps} 处空白段`);
-  sec.notes.push(`核对 ${totalPins} 枚预置图钉的归属、卡片正文和新引文句界、关注点及旧结局标记`);
+  sec.notes.push(`核对 ${totalPins} 枚预置图钉的归属、卡片引文句界和分隔线、关注点及旧结局标记`);
   return sec;
 }
 
@@ -590,6 +606,9 @@ async function checkOpening(opening, rawSnapshots) {
     .filter((entry) => FOLLOW_UP_COMMENT_RE.test(entry?.Content ?? ""))
     .map((entry) => entry.Content);
   const asks = Array.isArray(opening.asks) ? opening.asks : [];
+  if ([opening.quote, ...asks].some((quote) => QUOTE_SEPARATOR.test(quote))) {
+    sec.failures.push("开场引文或追问评论包含分隔线");
+  }
   for (const ask of asks) {
     if (!realComments.includes(ask)) {
       sec.failures.push(`opening.asks 包含未在 CommentInfoList 中核对的评论：「${ask}」`);

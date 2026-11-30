@@ -243,7 +243,10 @@ test("追问标签不足时保留模型的原题，关注点可以只有两项�
   ]) {
     const questions = asks.map((ask) => ({ ask, options: choices }));
     const outline = await understand(treeOutline.title, {
-      json: async () => ({ ...treeOutline, risk: "none", ambiguous: false, questions })
+      json: async (instructions) => {
+        assert.match(instructions, /尽量给出 3 个不同的具体标签，但不要为了凑数硬编标签或改题/u);
+        return { ...treeOutline, risk: "none", ambiguous: false, questions };
+      }
     });
     assert.deepEqual(outline.questions, questions);
     const journey = assembleJourney(outline, [], [], {}, ["房租"]);
@@ -793,6 +796,7 @@ test("prepared.js 清理 opening 的 author 与 asks，并按 Asia/Shanghai 输�
           CommentInfoList: [
             { Content: "  <em>后来呢</em>，现在怎么样了？  " },
             { Content: "纯路过点赞" },
+            { Content: "求后续---之后怎么样了？" },
             { Content: "蹲一个后续&amp;祝福" }
           ]
         },

@@ -221,6 +221,11 @@ test("loadPrepared 从三个真实快照补齐拓扑和物理上下文，保留�
       assert.equal(typeof item.contextAfter, "string");
       assert.ok(excerpt.slice(0, start).trimEnd().endsWith(item.contextBefore));
       assert.ok(excerpt.slice(end).trimStart().startsWith(item.contextAfter));
+      for (const quote of [item.text, item.contextBefore, item.contextAfter, item.event.quote, item.later?.quote,
+        ...item.concerns.map(({ quote }) => quote), item.transition?.evidence, item.transition?.from_evidence,
+        item.transition?.to_evidence, ...[...Object.values(item.conditions), ...item.factors].map(({ evidence }) => evidence)]) {
+        assert.doesNotMatch(quote ?? "", /([-=_*·—－])\1{2,}/u, `${preset.id}/${item.id} 上屏引文`);
+      }
       for (const { evidence } of [...Object.values(item.conditions), ...item.factors]) {
         assert.equal(verifiedQuote(excerpt, evidence, 4), evidence);
       }
@@ -280,5 +285,12 @@ test("三个旧快照按各路阶段落钉，每张卡有原话事件，后来�
   const teacher = city.find(({ id }) => id === "answer-2047074672055957289");
   assert.match(teacher.text, /^你问我现在后悔嘛，我很后悔/u);
   assert.match(teacher.contextBefore, /考上了教师/u);
-  assert.match(city.find(({ id }) => id === "answer-174052772").text, /^-+2018年10月记-+ 我2013年/u);
+  const codinglife = city.find(({ id }) => id === "answer-174052772");
+  const quote = "我2013年6月上大学，2017年年初，大四下学期来上海。现在是2018年十月份了，在上海也呆了近两年了。";
+  assert.equal(codinglife.text, quote);
+  assert.deepEqual(codinglife.event, { quote });
+  assert.deepEqual(codinglife.span, { start: 696, end: 749 });
+  assert.equal(codinglife.contextBefore, "");
+  assert.equal(codinglife.contextAfter,
+    "两年里感情上经历了大学末尾暗恋的小悸动、暧昧的酸甜苦辣、暧昧破碎后的撕心裂肺，空窗期好朋友的关爱，新恋情的发展，带女朋友回家。");
 });

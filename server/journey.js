@@ -5,7 +5,7 @@ import { stageNames, undatedStageName } from "./presets.js";
 import { rankSources } from "./ranker.js";
 import { boundaries, enforceRisk, screenRisk } from "./risk.js";
 import { buildTree, groupByStage } from "./tree.js";
-import { expandToSentence, plainExcerpt, sentenceCount, verifiedQuote, zhihuUrl } from "./verify.js";
+import { expandToSentence, plainExcerpt, QUOTE_SEPARATOR, sentenceCount, verifiedQuote, zhihuUrl } from "./verify.js";
 import { normalizeSources } from "./zhihu.js";
 
 const UNDATED_STAGE = 4;
@@ -670,7 +670,7 @@ export async function understand(situation, llm, signal) {
     "3) 优先围绕真正拉开过来人经历差异的维度发问：如经济独立与家庭收入压力、是否跨专业或转方向、手头已有机会或保底去向的满意度、更看重短期回报还是长期平台与城市节奏、备考或试错成本承受度、对导师或目标岗位的了解程度；" +
     '4) 共 2 到 3 道题，每题 3 到 4 个选项；选项必须互斥、具体、接地气、正面直接回答题干，绝不出现「看能不能考上」「看情况」这类答非所问的选项；中性兜底最多留 1 个（如「说不清」「还没想好」且 tag 必须为 null）。示例问题 {"ask":"家里或自己现在急着挣钱吗？","options":[' +
     '{"label":"希望尽快经济独立","tag":"经济压力"},{"label":"能支撑两三年过渡","tag":"有缓冲期"},{"label":"说不清","tag":null}]}。' +
-    "tag 用于相似度排序和地图上的关注点开关（2 到 8 字），中性回答用 null。" +
+    "tag 用于相似度排序和地图上的关注点开关（2 到 8 字），中性回答用 null。跨题尽量给出 3 个不同的具体标签，但不要为了凑数硬编标签或改题。" +
     "queries 每条路输出 3 条刻意覆盖不同时间阶段、简短接地气的知乎搜索词（每条 2 到 4 个词空格分隔，8 到 24 字，不写长句不加括号；路名抽象时落到具体常见行业/去向词）：" +
     "第 1 条偏做决定与前期（第 0 到 2 年或短周期初期）：结合该路自然搭配前期词（如 刚选择/刚决定/第一年/头两年/刚入职/备考/研一研二/裸辞休息/半年后 + 真实经历/亲身经历）；" +
     "第 2 条偏中后期（第 3 到 5 年以后，短周期如 gap 或情感话题用半年后/一年后/回来找工作）：结合该路搭配中后期词（如 毕业后/工作几年/几年后/后来怎么样/现状）；" +
@@ -958,7 +958,10 @@ function collectVerifiedCards(
     const clippedTags = unique(list(assessment.tags).filter((tag) => tags.includes(tag)));
     const transition = verifyTransition(assessment.transition, source, outline);
     verifiedCards.push({
-      id: source.key.replace(":", "-"), path, stage, text, span, contextBefore, contextAfter, role, author: source.author,
+      id: source.key.replace(":", "-"), path, stage, text, span,
+      contextBefore: contextBefore.split(QUOTE_SEPARATOR).at(-1).trimStart(),
+      contextAfter: contextAfter.split(QUOTE_SEPARATOR)[0].trimEnd(),
+      role, author: source.author,
       votes: source.votes, year: source.year, url: source.url, tags: clippedTags,
       ...cardTreeFields(source.excerpt, assessment, aligned, concernDefs),
       conditions: assessment.conditions,
