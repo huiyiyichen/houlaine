@@ -1,10 +1,13 @@
 // 开发专用：离线跑原版（v2-baseline），给前端对照用。不读 .env，知乎和模型调用一律失败。
-// 用法：node scripts/dev/preview-v2.mjs   （PORT 默认 5189；V2_DIR 默认 D:/作业/houlaine-wt/v2-ref）
+// 用法：node scripts/dev/preview-v2.mjs   （PORT 默认 5189；V2_DIR 默认主目录下的 .worktrees/v2-ref）
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
-const dir = process.env.V2_DIR || "D:/作业/houlaine-wt/v2-ref";
+// 这份脚本可能在主目录里跑，也可能在 .worktrees 下的某个副本里跑，两种都指向同一个 v2-ref。
+const checkout = fileURLToPath(new URL("../..", import.meta.url));
+const mainDir = checkout.replace(/[\\/]\.worktrees[\\/][^\\/]+[\\/]?$/, "");
+const dir = process.env.V2_DIR || join(mainDir, ".worktrees", "v2-ref");
 if (!existsSync(join(dir, "server/index.js"))) throw new Error("找不到原版目录：" + dir);
 const load = (path) => import(pathToFileURL(join(dir, path)).href);
 
