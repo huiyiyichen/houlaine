@@ -11,10 +11,9 @@ import { buildModel, concernsFromAnswers, createRenderer, layoutFinding, newView
   var STEPS = [["ask", "说处境"], ["map", "岔路口地图"], ["later", "后来呢"]];
   var NOW = new Date().getFullYear();
   var SVGNS = "http://www.w3.org/2000/svg";
-  // 全站唯一一处不经原话核对的引号内容：演示文案，必须带“开场示例”标记（docs/12 第二节）。
+  // 全站唯一一处不经原话核对的引号内容：演示文案，页面上不带标记（docs/12 第二节）。
   var OPENING = {
     quote: "“我决定再考一年。”",
-    tag: "开场示例",
     lead: "一条 2021 年的回答，写到这里就停了。评论区里：",
     asks: ["蹲一个后续", "后来呢？", "答主考上了吗", "三年了，还好吗"]
   };
@@ -459,8 +458,7 @@ import { buildModel, concernsFromAnswers, createRenderer, layoutFinding, newView
         "ms;--r:" + [-3, 2, -1.5, 3][index] + 'deg">' + esc(ask) + "</span>";
     }).join("");
     return '<p class="unfinished" id="unfinished" aria-label="' + esc(OPENING.quote) + '">' + (first ? "" : esc(OPENING.quote)) + "</p>" +
-      '<p class="opening-meta rise" style="--d:' + (first ? 1200 : 0) + 'ms">' +
-      '<span class="opening-tag">' + esc(OPENING.tag) + "</span>" + esc(OPENING.lead) + "</p>" +
+      '<p class="opening-meta rise" style="--d:' + (first ? 1200 : 0) + 'ms">' + esc(OPENING.lead) + "</p>" +
       '<div class="asks" aria-hidden="true">' + asksHtml + "</div>";
   }
 

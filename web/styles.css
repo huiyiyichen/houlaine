@@ -234,7 +234,6 @@ main:focus { outline: none; }
 .unfinished::after { content: ""; display: inline-block; width: .07em; height: .86em; margin-left: .06em; vertical-align: -.06em; background: var(--a); animation: blink 1s steps(2) infinite; }
 @keyframes blink { 50% { opacity: 0; } }
 .opening-meta { margin-top: 8px; color: var(--ink-soft); font-size: 15px; }
-.opening-tag { display: inline-block; margin-right: 10px; padding: 1px 10px; border: 1px dashed var(--line); border-radius: 999px; font-size: 13px; }
 .asks { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px 10px; margin-top: 12px; min-height: 40px; }
 .asks span { padding: 6px 18px; border-radius: 20px 20px 20px 5px; background: var(--paper); font-size: 14.5px; box-shadow: 0 14px 30px -18px rgba(15, 23, 38, .5); opacity: 0; animation: pop .55s var(--ease) forwards; animation-delay: var(--d); rotate: var(--r, 0deg); }
 .asks span.loud { background: var(--b); color: var(--ink); font-family: var(--display); font-weight: 900; font-size: 18px; padding: 5px 20px; }
