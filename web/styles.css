@@ -414,6 +414,7 @@ main:focus { outline: none; }
 .te-trail.d1, .te-link.d1 { stroke-width: 3.6; stroke-dasharray: .1 7.2; }
 .te-trail.d2, .te-link.d2 { stroke-width: 3.1; stroke-dasharray: .1 6.6; }
 .te-stub { stroke-width: 2.6; stroke-dasharray: .1 6; opacity: .7; }
+.te-more { stroke: var(--ink); stroke-width: 2.4; stroke-dasharray: .1 6; opacity: .55; }
 .te-switch { stroke-width: 2.4; stroke-dasharray: 9 7; stroke-linecap: butt; }
 .te-compare { stroke: var(--ink); stroke-width: 2.4; stroke-dasharray: 14 5 2 5; }
 .te-later.lit { stroke-width: 10; }
@@ -487,15 +488,18 @@ g.tn-chip.busy .tn-body { animation: chipBusy 1s ease-in-out infinite; }
 .pin-name.ai { color: var(--pine); font-weight: 600; }
 .pc-turn { margin-top: 8px; font-size: 14px; font-weight: 600; }
 .pc-turn i { display: inline-block; width: 34px; margin: 0 6px; vertical-align: middle; border-top: 2.5px dashed var(--ink); }
-.pc-hit { margin: 12px 0 0; }
-.pc-hit figcaption { font-size: 12.5px; color: var(--ink-soft); }
-.pc-hit blockquote { font-size: 16.5px; font-weight: 600; line-height: 1.8; text-decoration: underline dotted var(--ink); text-underline-offset: 6px; }
 .pc-quotes { margin-top: 6px; }
 .pc-quote { display: block; width: 100%; padding: 8px 0 2px; border: 0; background: none; text-align: left; }
 .pc-quote + .pc-quote { margin-top: 8px; border-top: 1.5px dashed var(--line); }
 .pc-step { display: block; font-size: 12px; line-height: 1.6; color: var(--ink-soft); }
 .pc-q { display: block; font-size: 16px; line-height: 1.8; overflow-wrap: anywhere; }
 .pc-quote.focus .pc-q { font-weight: 600; }
+.pc-q mark, .pc-context mark { background: none; color: inherit; }
+mark.pc-concern { text-decoration: underline; text-decoration-color: var(--ink); text-decoration-thickness: 2px; text-underline-offset: 6px; }
+mark.pc-here { font-weight: 700; }
+.pc-tag { margin-inline-start: 6px; color: var(--ink); font-weight: 600; }
+.pc-quote.pc-hit .pc-step { color: var(--ink); font-weight: 600; }
+.pc-less { margin-top: 8px; font-size: 13px; }
 .pc-quote:hover .pc-q { text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 5px; }
 .pc-hint { margin-top: 6px; font-size: 12.5px; color: var(--ink-soft); }
 .pc-context { max-height: 250px; margin-top: 10px; padding-top: 4px; overflow-y: auto; border-top: 1px solid var(--line); }

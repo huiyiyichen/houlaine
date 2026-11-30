@@ -93,7 +93,19 @@ export function buildModel(journey, userNodes = []) {
 }
 
 export function newView() {
-  return { openPins: new Set(), openLaters: new Set(), concernsOn: new Set(), compare: null, busy: new Set(), noMore: new Set() };
+  return {
+    openPins: new Set(), openLaters: new Set(), concernsOn: new Set(), compare: null,
+    busy: new Set(), noMore: new Set(), lastPin: null
+  };
+}
+
+export function togglePin(view, pinId) {
+  if (view.openPins.delete(pinId)) {
+    if (view.lastPin === pinId) view.lastPin = null;
+  } else {
+    view.openPins.add(pinId);
+    view.lastPin = pinId;
+  }
 }
 
 export function concernQuote(card, key) {
@@ -154,7 +166,20 @@ export function growFromLater(view, model, cardId) {
   if (!children) return false;
   view.openLaters.add(cardId);
   children.forEach((id) => view.openPins.add(id));
+  view.lastPin = children[0];
   return true;
+}
+
+// 打开一个开关：提到这件事的人亮起来，通向他们的路一并展开。
+export function turnOnConcern(view, model, key) {
+  view.concernsOn.add(key);
+  for (const cardId of litCards(model, new Set([key]))) reveal(view, model, cardId);
+}
+
+// 追问里的回答对应哪些开关。model.concerns 里只留着至少能点亮一个人的开关（docs/13 4.3）。
+export function concernsFromAnswers(model, tags) {
+  const picked = new Set(tags.filter(Boolean));
+  return model.concerns.filter(({ key, label }) => picked.has(key) || picked.has(label)).map(({ key }) => key);
 }
 
 /* ---------------- 布局：固定算法，同样的数据永远长成同一个样子 ---------------- */
@@ -191,20 +216,20 @@ export function layoutTree(model, view, { width, side = null, expandAll = false 
   function addPerson(cardId, pin, x, y, dir, depth, spine) {
     const card = model.cards.get(cardId);
     const hasLater = Boolean(quoteOf(card.later));
+    const dim = view.concernsOn.size > 0 && !lit.has(cardId);
     addNode({
       key: `person:${cardId}`, type: "person", cardId, pinId: pin.id, path: card.path, x, y, dir, depth,
-      lit: lit.has(cardId), dim: view.concernsOn.size > 0 && !lit.has(cardId), switched: switchCards.has(cardId)
+      lit: lit.has(cardId), dim, switched: switchCards.has(cardId)
     });
     addEdge({ key: `trail:${cardId}`, kind: "trail", from: `pin:${pin.id}`, to: `person:${cardId}`, path: card.path, depth, spine });
 
     if (!hasLater) {
-      addNode({ key: `bud:${cardId}`, type: "bud", reason: "no-later", cardId, pinId: pin.id, path: card.path, x, y: y + 34, dir, depth });
+      addNode({ key: `bud:${cardId}`, type: "bud", reason: "no-later", cardId, pinId: pin.id, path: card.path, x, y: y + 34, dir, depth, dim });
       addEdge({ key: `stub:${cardId}`, kind: "stub", from: `person:${cardId}`, to: `bud:${cardId}`, path: card.path, depth });
       return { bottom: y + 46, laterY: null };
     }
 
     const laterY = y + 52;
-    const dim = view.concernsOn.size > 0 && !lit.has(cardId);
     addNode({ key: `later:${cardId}`, type: "later", cardId, pinId: pin.id, path: card.path, x, y: laterY, dir, depth, dim });
     addEdge({ key: `later:${cardId}`, kind: "later", from: `person:${cardId}`, to: `later:${cardId}`, path: card.path, depth });
 
@@ -212,13 +237,13 @@ export function layoutTree(model, view, { width, side = null, expandAll = false 
     const open = Boolean(children) && (expandAll || view.openLaters.has(cardId));
     if (open) return { bottom: laterY + 14, laterY };
     if (!children && card.laterSearch === "none") {
-      addNode({ key: `bud:${cardId}`, type: "bud", reason: "none-found", cardId, pinId: pin.id, path: card.path, x, y: laterY + 34, dir, depth });
+      addNode({ key: `bud:${cardId}`, type: "bud", reason: "none-found", cardId, pinId: pin.id, path: card.path, x, y: laterY + 34, dir, depth, dim });
       addEdge({ key: `stub:${cardId}`, kind: "stub", from: `later:${cardId}`, to: `bud:${cardId}`, path: card.path, depth });
       return { bottom: laterY + 46, laterY };
     }
     addNode({
       key: `chip:${cardId}`, type: "chip", cardId, pinId: pin.id, path: card.path, x, y: laterY + 27, dir, depth,
-      grown: Boolean(children), busy: view.busy.has(`later:${cardId}`)
+      grown: Boolean(children), busy: view.busy.has(`later:${cardId}`), dim
     });
     return { bottom: laterY + 42, laterY };
   }
@@ -243,7 +268,7 @@ export function layoutTree(model, view, { width, side = null, expandAll = false 
     const grows = (id) => expandAll ? model.childPins.has(id) : view.openLaters.has(id) && model.childPins.has(id);
     // “再找几个人”占这一组最后的一个空位
     const MORE = Symbol("more");
-    const canFindMore = !expandAll && pin.cardIds.length <= 2 && !view.noMore.has(pinId);
+    const canFindMore = !expandAll && view.lastPin === pinId && pin.cardIds.length <= 2 && !view.noMore.has(pinId);
     const ordered = [...mine, ...pin.cardIds, ...(canFindMore ? [MORE] : [])];
     // 同一排里能往下长的人靠主干一侧，给下一层留出向外长的地方
     const rank = (item) => item === MORE ? 2 : typeof item === "string" && grows(item) ? 0 : 1;
@@ -261,7 +286,11 @@ export function layoutTree(model, view, { width, side = null, expandAll = false 
         const px = x + dir * dist;
         const py = rowTop + 38 + (k % 2) * 20;
         if (item === MORE) {
-          addNode({ key: `more:${pinId}`, type: "more", pinId, path: pin.path, x: px, y: py, dir, depth, busy: view.busy.has(`pin:${pinId}`) });
+          addNode({
+            key: `more:${pinId}`, type: "more", pinId, path: pin.path, x: px, y: py, dir, depth,
+            busy: view.busy.has(`pin:${pinId}`), dim: view.concernsOn.size > 0
+          });
+          addEdge({ key: `more:${pinId}`, kind: "more", from: `pin:${pinId}`, to: `more:${pinId}`, path: pin.path, depth, spine });
           bottom = Math.max(bottom, py + 34);
           return;
         }
@@ -359,9 +388,14 @@ export function layoutTree(model, view, { width, side = null, expandAll = false 
       if (!best || hits < best.hits) best = { hits, x, y };
       if (!hits) break;
     }
+    const dir = person.x > best.x ? 1 : -1;
+    const markers = nodes.filter((node) => node.type === "switch" && node.path === otherPath);
+    let markerX = best.x;
+    while (markers.some((node) => Math.abs(node.x - markerX) < 16 && Math.abs(node.y - best.y) < 16)) markerX += (single ? -dir : dir) * 18;
+    const named = markers.some((node) => !node.mute && Math.abs(node.x - markerX) < 44 && Math.abs(node.y - best.y) < 30);
     addNode({
-      key: edge.key, type: "switch", cardId: turn.cardId, path: otherPath, x: best.x, y: best.y,
-      dir: person.x > best.x ? 1 : -1, from: turn.from, to: turn.to, depth: 0, edge: single
+      key: edge.key, type: "switch", cardId: turn.cardId, path: otherPath, x: markerX, y: best.y,
+      dir, from: turn.from, to: turn.to, depth: 0, edge: single, mute: named
     });
     addEdge(edge);
   }
@@ -468,7 +502,7 @@ function singleCurve(edge, to, start, end) {
   if (edge.kind === "link") end.y -= 29; // 接到图钉头顶
   const dx = end.x - start.x;
   const dy = end.y - start.y;
-  if (edge.kind === "trail") return [start, { x: start.x + dx * 0.72, y: start.y + dy * 0.04 }, { x: end.x, y: start.y + dy * 0.36 }, end];
+  if (edge.kind === "trail" || edge.kind === "more") return [start, { x: start.x + dx * 0.72, y: start.y + dy * 0.04 }, { x: end.x, y: start.y + dy * 0.36 }, end];
   if (edge.kind === "later") {
     const sway = (to.dir || 1) * 5;
     return [start, { x: start.x + sway, y: start.y + dy * 0.36 }, { x: end.x - sway, y: start.y + dy * 0.68 }, end];
@@ -595,7 +629,7 @@ function drawNode(group, node, model, plain) {
     if (!plain) textEl(body, "你", { class: "tn-youtext", x: 0, y: 4.5, "text-anchor": "middle" });
   } else if (node.type === "switch") {
     el("path", { class: "tn-turn", d: "M0-8L8 0L0 8L-8 0Z" }, body);
-    if (!plain) {
+    if (!plain && !node.mute) {
       textEl(body, "改道", node.edge
         ? { class: "tn-turntext", x: 0, y: -13, "text-anchor": "middle" }
         : { class: "tn-turntext", x: dir * 13, y: -5, "text-anchor": dir > 0 ? "start" : "end" });
@@ -607,7 +641,8 @@ const nodeClass = (node) => `tn tn-${node.type} path-${node.path}${depthClass(no
   (node.open ? " open" : "") + (node.lit ? " lit" : "") + (node.dim ? " dim" : "") +
   (node.busy ? " busy" : "") + (node.type === "chip" && node.grown ? " grown" : "");
 
-const signature = (node) => [node.type, node.dir, node.open, node.lit, node.dim, node.busy, node.label, node.count, node.mine, node.litCount].join("|");
+const signature = (node) =>
+  [node.type, node.dir, node.open, node.lit, node.dim, node.busy, node.label, node.count, node.mine, node.litCount, node.mute].join("|");
 
 /**
  * 一张可以一直长的图。getLayout() 返回 layoutTree / layoutFinding 的结果；

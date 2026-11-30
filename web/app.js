@@ -1,6 +1,6 @@
 import { esc, isArticleUrl, personHtml, safeZhihuUrl } from "./cards.js";
 import { mapScreenHtml, mountMapScreen } from "./map-view.js";
-import { buildModel, createRenderer, layoutFinding, newView, reveal } from "./tree.js";
+import { buildModel, concernsFromAnswers, createRenderer, layoutFinding, newView, reveal, turnOnConcern } from "./tree.js";
 
 (function () {
   "use strict";
@@ -34,6 +34,7 @@ import { buildModel, createRenderer, layoutFinding, newView, reveal } from "./tr
     tagHistory: [],
     pathShown: "a",
     views: {},        // 每张地图点开到哪了
+    previews: {},     // 预置路口的地图数据：追问页要先知道回答能不能打开开关
     myNodes: {},      // 你自己长上去的枝，只在本次浏览里
     replay: false,
     landing: null,
@@ -738,6 +739,26 @@ import { buildModel, createRenderer, layoutFinding, newView, reveal } from "./tr
     }
   }
 
+  // 只有这道题里某个回答真能打开一个开关时才这么说。实时问路的地图还没生成，没法知道，就不说。
+  function askNote() {
+    var outline = state.outline;
+    var question = outline && outline.questions && outline.questions[state.qIndex];
+    var preview = outline && outline.prepared && state.previews[outline.id];
+    if (!question || !preview) return "";
+    var tags = question.options.map(function (option) { return option.tag; });
+    return concernsFromAnswers(buildModel(preview), tags).length ? "回答会打开地图上你在意的开关" : "";
+  }
+
+  function afterAsk() {
+    var outline = state.outline;
+    if (!outline || !outline.prepared || state.previews[outline.id]) return;
+    api("/api/journeys/" + encodeURIComponent(outline.id)).then(function (journey) {
+      state.previews[outline.id] = journey;
+      var note = document.getElementById("askNote");
+      if (note && state.outline && state.outline.id === outline.id) note.textContent = askNote();
+    }, function () {});
+  }
+
   function ask() {
     var questions = (state.outline && state.outline.questions) || [];
     var q = questions[state.qIndex];
@@ -752,7 +773,7 @@ import { buildModel, createRenderer, layoutFinding, newView, reveal } from "./tr
       '<div id="clarifyArea">' + renderClarifySection() + "</div>" +
       '<div class="guide-line"><img data-kanshan="idle" src="' + kanshan("idle") + '" alt=""><h1 class="display">' + chars(q.ask) + "</h1></div>" +
       '<div class="options">' + opts + "</div>" +
-      '<p class="dots">' + dots + (state.outline.prepared ? "" : "<span>回答用来帮看山挑更贴近你的人</span>") +
+      '<p class="dots">' + dots + '<span id="askNote">' + esc(askNote()) + "</span>" +
       (state.qIndex > 0 ? '<button type="button" class="link ask-prev" data-prev-question>上一题</button>' : "") +
       "</p>" +
       "</section>";
@@ -1451,7 +1472,7 @@ import { buildModel, createRenderer, layoutFinding, newView, reveal } from "./tr
   }
 
   var SCREENS = { home: home, ask: ask, search: search, map: map, later: later };
-  var AFTER = { home: afterHome, search: afterSearch, map: afterMap, later: afterLater };
+  var AFTER = { home: afterHome, ask: afterAsk, search: afterSearch, map: afterMap, later: afterLater };
 
   function render() {
     endMap();
@@ -1472,7 +1493,10 @@ import { buildModel, createRenderer, layoutFinding, newView, reveal } from "./tr
   /* ---------- 事件 ---------- */
   function showJourney(result) {
     D = result;
-    state.views[D.id] = newView();
+    var view = state.views[D.id] = newView();
+    // 进地图时，追问里回答过、又能点亮人的开关先替用户打开（docs/13 4.3）
+    var model = buildModel(D);
+    concernsFromAnswers(model, state.tags).forEach(function (key) { turnOnConcern(view, model, key); });
     var countA = (result.cards || []).filter(function (c) { return c.path === "a"; }).length;
     var countB = (result.cards || []).filter(function (c) { return c.path === "b"; }).length;
     state.pathShown = countA === 0 && countB > 0 ? "b" : "a";

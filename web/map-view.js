@@ -2,7 +2,7 @@
 import { budHtml, compareHtml, esc, expandErrorHtml, personHtml, sampleHtml, youHtml } from "./cards.js";
 import { saveMapPoster } from "./map-export.js";
 import {
-  buildModel, createRenderer, growFromLater, layoutTree, litCards, newView, otherRoadMatches, reveal
+  buildModel, createRenderer, growFromLater, layoutTree, litCards, newView, otherRoadMatches, reveal, togglePin, turnOnConcern
 } from "./tree.js";
 
 const NARROW = "(max-width: 760px)";
@@ -188,9 +188,12 @@ export function mountMapScreen(root, ctx) {
         }
         journey.tree = result.tree;
         rebuild();
-        for (const pinId of model.pins.keys()) if (!before.has(pinId)) view.openPins.add(pinId);
-        if (from.type === "later") view.openLaters.add(id);
-        else view.openPins.add(id);
+        const grown = [...model.pins.keys()].filter((pinId) => !before.has(pinId));
+        grown.forEach((pinId) => view.openPins.add(pinId));
+        if (from.type === "later") {
+          view.openLaters.add(id);
+          if (grown.length) view.lastPin = grown[0];
+        } else view.openPins.add(id);
         ctx.persist();
         const sample = root.querySelector(".sample");
         if (sample) sample.innerHTML = sampleHtml(model);
@@ -220,8 +223,7 @@ export function mountMapScreen(root, ctx) {
     const byKeyboard = document.activeElement === element;
     if (node.type === "pin") {
       closePop();
-      if (view.openPins.has(node.pinId)) view.openPins.delete(node.pinId);
-      else view.openPins.add(node.pinId);
+      togglePin(view, node.pinId);
       draw();
       if (view.openPins.has(node.pinId)) bringIntoView(node.key);
       return;
@@ -280,11 +282,7 @@ export function mountMapScreen(root, ctx) {
   function toggleConcern(button) {
     const key = button.dataset.concern;
     closePop();
-    if (view.concernsOn.has(key)) view.concernsOn.delete(key);
-    else {
-      view.concernsOn.add(key);
-      for (const cardId of litCards(model, new Set([key]))) reveal(view, model, cardId);
-    }
+    if (!view.concernsOn.delete(key)) turnOnConcern(view, model, key);
     button.setAttribute("aria-checked", String(view.concernsOn.has(key)));
     noteConcerns();
     draw();
@@ -363,7 +361,8 @@ export function mountMapScreen(root, ctx) {
       const index = [...pop.querySelectorAll("[data-pop-context]")].indexOf(button);
       spec.contextOpen = !spec.contextOpen;
       pop.innerHTML = popContent();
-      pop.querySelectorAll("[data-pop-context]")[index]?.focus({ preventScroll: true });
+      const toggles = pop.querySelectorAll("[data-pop-context]");
+      (toggles[index] ?? toggles[toggles.length - 1])?.focus({ preventScroll: true });
       return;
     }
     if ("popCompare" in data) return compare(spec.cardId, 0);

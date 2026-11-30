@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { personHtml } from "./cards.js";
-import { buildModel, crossings, edgeCurve, growFromLater, layoutTree, newView, otherRoadMatches, reveal } from "./tree.js";
+import {
+  buildModel, concernsFromAnswers, crossings, edgeCurve, growFromLater, layoutTree, newView, otherRoadMatches, reveal,
+  togglePin, turnOnConcern
+} from "./tree.js";
 
 const card = (id, path, extra = {}) => ({
   id, path, author: id, text: `${id} 的整段原话。`, event: { quote: `${id} 碰上的事。` }, later: null, concerns: [], ...extra
@@ -29,6 +32,17 @@ const journey = () => ({
 
 const full = (data, options = {}) => layoutTree(buildModel(data), newView(), { width: 1200, expandAll: true, ...options });
 const keys = (layout) => layout.nodes.map((node) => node.key);
+
+// 离线预览用的读博样例（真原话，启动时逐句核对）
+async function phdModel() {
+  const [{ applyPhdFixture }, { loadPrepared }, { plainExcerpt }, { readFileSync }] = await Promise.all([
+    import("../scripts/dev/tree-spec-phd.mjs"), import("../server/prepared.js"), import("../server/verify.js"), import("node:fs")
+  ]);
+  const cache = JSON.parse(readFileSync(new URL("../cache/crossroads/phd.json", import.meta.url), "utf8"));
+  const excerpts = new Map(cache.sources.map((s) => [String(s.Url).split("?")[0], plainExcerpt(s.ContentText)]));
+  const { prepared } = await loadPrepared();
+  return buildModel(applyPhdFixture(prepared.get("phd"), excerpts));
+}
 
 describe("画线规矩", () => {
   test("实线只连同一张卡的 event → later；换人只能经过图钉", () => {
@@ -115,18 +129,8 @@ describe("线不能从别人身上穿过去", () => {
     }
   };
 
-  const phd = async () => {
-    const [{ applyPhdFixture }, { loadPrepared }, { plainExcerpt }, { readFileSync }] = await Promise.all([
-      import("../scripts/dev/tree-spec-phd.mjs"), import("../server/prepared.js"), import("../server/verify.js"), import("node:fs")
-    ]);
-    const cache = JSON.parse(readFileSync(new URL("../cache/crossroads/phd.json", import.meta.url), "utf8"));
-    const excerpts = new Map(cache.sources.map((s) => [String(s.Url).split("?")[0], plainExcerpt(s.ContentText)]));
-    const { prepared } = await loadPrepared();
-    return buildModel(applyPhdFixture(prepared.get("phd"), excerpts));
-  };
-
   test("读博样例整张展开：支线、接线和四条改道线都干净", async () => {
-    const model = await phd();
+    const model = await phdModel();
     for (const width of [1084, 1216, 1480]) {
       const layout = layoutTree(model, newView(), { width, expandAll: true });
       assert.equal(layout.edges.filter((edge) => edge.kind === "switch").length, 4);
@@ -266,7 +270,159 @@ describe("在意什么与另一条路", () => {
   });
 });
 
+describe("再找几个", () => {
+  const moreNodes = (model, view, options = { width: 1200 }) =>
+    layoutTree(model, view, options).nodes.filter((node) => node.type === "more");
+
+  test("同一时间最多一个，只在最近点开的图钉上，用点线连着它", () => {
+    const model = buildModel(journey());
+    const view = newView();
+    assert.equal(moreNodes(model, view).length, 0);
+    togglePin(view, "p1");
+    togglePin(view, "q1");
+    assert.deepEqual(moreNodes(model, view).map((node) => node.pinId), ["q1"]);
+    growFromLater(view, model, "a1");
+    growFromLater(view, model, "a3");
+    const layout = layoutTree(model, view, { width: 1200 });
+    assert.deepEqual(layout.nodes.filter((node) => node.type === "more").map((node) => node.pinId), ["p3"]);
+    assert.deepEqual(layout.edges.filter((edge) => edge.kind === "more").map((edge) => [edge.from, edge.to]), [["pin:p3", "more:p3"]]);
+    togglePin(view, "p3");
+    assert.equal(moreNodes(model, view).length, 0, "收起最近点开的图钉后不再挪到别处");
+  });
+
+  test("开关自动展开的图钉不算“点开”，不冒出按钮", () => {
+    const value = journey();
+    value.cards.find((item) => item.id === "a3").concerns = [{ key: "money", quote: "钱。" }];
+    const model = buildModel(value);
+    const view = newView();
+    turnOnConcern(view, model, "money");
+    assert.ok(view.openPins.has("p2"));
+    assert.equal(moreNodes(model, view).length, 0);
+  });
+
+  test("读博样例：轮流点开每个图钉，那根点线都不穿过别人", async () => {
+    const model = await phdModel();
+    let seen = 0;
+    for (const pinId of model.pins.keys()) {
+      for (const options of [{ width: 1084 }, { width: 343, side: model.pins.get(pinId).path }]) {
+        const view = newView();
+        for (const id of model.pins.keys()) view.openPins.add(id);
+        for (const cardId of model.childPins.keys()) view.openLaters.add(cardId);
+        view.lastPin = pinId;
+        const layout = layoutTree(model, view, options);
+        const byKey = new Map(layout.nodes.map((node) => [node.key, node]));
+        const lines = layout.edges.filter((edge) => edge.kind === "more");
+        assert.ok(lines.length <= 1);
+        for (const edge of lines) {
+          seen++;
+          const curves = edgeCurve(edge, layout.anchors.get(edge.from), layout.anchors.get(edge.to));
+          assert.equal(crossings(curves, layout.nodes, [byKey.get(edge.from), byKey.get(edge.to)]), 0, `${pinId} 宽 ${options.width}`);
+        }
+      }
+    }
+    assert.ok(seen > 4);
+  });
+});
+
+describe("开关打开以后", () => {
+  const value = () => {
+    const data = journey();
+    data.cards.find((item) => item.id === "a3").concerns = [{ key: "money", quote: "钱。" }];
+    data.cards.find((item) => item.id === "b1").concerns = [{ key: "advisor", quote: "导师。" }];
+    return data;
+  };
+
+  test("暗下去的分支上，“后来呢”胶囊、空心芽和再找几个都跟着变淡，亮着的人不淡", () => {
+    const model = buildModel(value());
+    const view = newView();
+    togglePin(view, "q1");
+    turnOnConcern(view, model, "money");
+    view.lastPin = "q1";
+    const layout = layoutTree(model, view, { width: 1200 });
+    const dim = (key) => Boolean(layout.nodes.find((node) => node.key === key).dim);
+    assert.equal(dim("chip:b1"), true);
+    assert.equal(dim("bud:b2"), true);
+    assert.equal(dim("more:q1"), true);
+    assert.equal(dim("bud:a2"), true);
+    assert.equal(dim("person:a3"), false);
+  });
+
+  test("回答只打开对得上、且能点亮人的开关；按开关名或显示名对", () => {
+    const data = value();
+    data.concerns = [{ key: "money", label: "钱" }, { key: "advisor", label: "导师" }, { key: "怕后悔", label: "怕后悔" }];
+    const model = buildModel(data);
+    assert.deepEqual(concernsFromAnswers(model, ["钱", "怕后悔", null, "说不清"]), ["money"]);
+    assert.deepEqual(concernsFromAnswers(model, ["advisor"]), ["advisor"]);
+    assert.deepEqual(concernsFromAnswers(model, ["怕后悔"]), [], "没人提到的开关打不开");
+  });
+});
+
+describe("改道记号", () => {
+  test("挤在一起的记号只写一次“改道”，记号本身不重合", async () => {
+    const [{ applyStageFallback }, { loadPrepared }, { stageNames, undatedStageName }] = await Promise.all([
+      import("../scripts/dev/tree-spec-phd.mjs"), import("../server/prepared.js"), import("../server/presets.js")
+    ]);
+    const { prepared } = await loadPrepared();
+    const models = [await phdModel(), ...["city", "exam"].map((id) => buildModel(applyStageFallback(prepared.get(id), stageNames, undatedStageName)))];
+    let muted = 0;
+    for (const model of models) {
+      for (const options of [{ width: 1084 }, { width: 1480 }, { width: 343, side: "a" }, { width: 343, side: "b" }]) {
+        const markers = layoutTree(model, newView(), { ...options, expandAll: true }).nodes.filter((node) => node.type === "switch");
+        muted += markers.filter((node) => node.mute).length;
+        for (const [i, one] of markers.entries()) {
+          for (const two of markers.slice(i + 1)) {
+            const near = (dx, dy) => one.path === two.path && Math.abs(one.x - two.x) < dx && Math.abs(one.y - two.y) < dy;
+            assert.ok(!near(16, 16), `${one.key} 和 ${two.key} 叠在一起`);
+            if (!one.mute && !two.mute) assert.ok(!near(44, 30), `${one.key} 和 ${two.key} 的字挤在一起`);
+          }
+        }
+      }
+    }
+    assert.ok(muted > 0, "样例里本来就有挤在一起的记号");
+  });
+});
+
 describe("经历卡", () => {
+  const visible = (html) => html.replace(/<[^>]+>/g, "");
+  const times = (text, quote) => text.split(quote).length - 1;
+  const quotesOf = (item) => [item.event?.quote, item.later?.quote, ...(item.concerns ?? []).map((c) => c.quote)].filter(Boolean);
+  const render = (model, id, contextOpen) =>
+    visible(personHtml(model, id, { now: 2026, contextOpen, concernsOn: new Set(model.concerns.map((c) => c.key)) }));
+
+  test("读博样例每张卡、开关全开、展开收起：同一句话只出现一次", async () => {
+    const model = await phdModel();
+    for (const [id, item] of model.cards) {
+      for (const contextOpen of [false, true]) {
+        const text = render(model, id, contextOpen);
+        for (const quote of quotesOf(item)) {
+          assert.equal(times(text, quote), 1, `${item.author} ${contextOpen ? "展开" : "收起"}：${quote.slice(0, 14)}`);
+        }
+      }
+    }
+  });
+
+  test("提到的事落在这一步或后来里就地划线；互相包含只留长的那段；两个开关同一句只出一段", () => {
+    const value = journey();
+    Object.assign(value.cards[0], {
+      event: { quote: "读到第三年我撑不住了。" },
+      later: { quote: "后来我换了组。导师人很好。" },
+      concerns: [{ key: "money", quote: "那阵子很缺钱。读到第三年我撑不住了。" }, { key: "advisor", quote: "导师人很好。" }],
+      text: "读到第三年我撑不住了。后来我换了组。导师人很好。"
+    });
+    Object.assign(value.cards[1], {
+      concerns: [{ key: "money", quote: "钱和导师都让人发愁。" }, { key: "advisor", quote: "钱和导师都让人发愁。" }]
+    });
+    const model = buildModel(value);
+    const first = render(model, "a1", false);
+    assert.equal(times(first, "读到第三年我撑不住了。"), 1);
+    assert.equal(times(first, "导师人很好。"), 1);
+    assert.ok(first.includes("划线处提到「导师」"));
+    assert.ok(!first.includes("提到「导师」的这一句"), "在后来里的句子不再单独成段");
+    const second = render(model, "a2", false);
+    assert.equal(times(second, "钱和导师都让人发愁。"), 1);
+    assert.ok(second.includes("提到「钱」「导师」的这一句"), "不在这一步和后来里的才单独显示");
+  });
+
   test("长引文原样上屏；底部只有年份、原话已核对、看原回答", () => {
     const long = "我在第三年才发现这件事并没有想的那么简单，".repeat(12) + "最后还是走了。";
     const value = journey();

@@ -42,24 +42,88 @@ export function footHtml(card, now) {
     "</footer>";
 }
 
-function quoteButton(step, quote, contextOpen, extra = "") {
-  return `<button type="button" class="pc-quote${extra}" data-pop-context aria-expanded="${contextOpen}">` +
-    `<span class="pc-step">${step}</span><span class="pc-q">${esc(quote)}</span></button>`;
+// 把原文里的若干片段标出来；标记只加标签，字一个不动。
+function marked(text, ranges) {
+  const cuts = [...new Set([0, text.length, ...ranges.flatMap((range) => [range.start, range.end])])].sort((l, r) => l - r);
+  return cuts.slice(1).map((end, index) => {
+    const start = cuts[index];
+    const classes = [...new Set(ranges.filter((range) => range.start <= start && range.end >= end).map((range) => range.cls))];
+    const piece = esc(text.slice(start, end));
+    return classes.length ? `<mark class="${classes.join(" ")}">${piece}</mark>` : piece;
+  }).join("");
 }
 
-function contextHtml(card) {
-  const block = (label, text, cls) => (text ? `<div class="${cls}"><span class="pc-step">${label}</span><p>${esc(text)}</p></div>` : "");
-  return '<div class="pc-context">' + block("上文", card.contextBefore, "pc-around") +
-    block("这段原话", card.text, "pc-main") + block("下文", card.contextAfter, "pc-around") + "</div>";
+const STEP_NAMES = { event: "这一步", later: "后来", text: "原话" };
+const quotedList = (labels) => labels.map((label) => `「${esc(label)}」`).join("");
+
+// 同一句话在卡上只出现一次：几处引文互相包含时只显示最长的那一段，其余在这段原句上就地标出。
+function passagesOf(model, card, concernsOn) {
+  const items = [
+    card.event?.quote ? { kind: "event", quote: card.event.quote } : { kind: "text", quote: card.text },
+    ...(card.later?.quote ? [{ kind: "later", quote: card.later.quote }] : []),
+    ...model.concerns.filter(({ key }) => concernsOn.has(key) && concernQuote(card, key))
+      .map(({ key, label }) => ({ kind: "concern", quote: concernQuote(card, key), label }))
+  ];
+  const longer = (l, r) => r.quote.length - l.quote.length;
+  const hostOf = (item) => items.filter((other) => other.quote.includes(item.quote)).sort(longer)[0];
+  const passages = new Map();
+  for (const item of items) {
+    const quote = hostOf(item).quote;
+    if (!passages.has(quote)) passages.set(quote, { quote, steps: [], concerns: [] });
+    passages.get(quote)[item.kind === "concern" ? "concerns" : "steps"].push(item);
+  }
+  // 只因为提到某件事而单独成段的放在最前面：它就是这个人亮起来的原因
+  return [...passages.values()].sort((l, r) => Number(l.steps.length > 0) - Number(r.steps.length > 0));
+}
+
+const rangeIn = (text, quote, cls) => {
+  const start = text.indexOf(quote);
+  return { start, end: start + quote.length, cls };
+};
+const concernRanges = (text, passage) => passage.concerns.map((item) => rangeIn(text, item.quote, "pc-concern"));
+
+function passageHtml(passage, focus, contextOpen) {
+  const labels = [...new Set(passage.concerns.map((item) => item.label))];
+  const own = passage.steps.map((item) => STEP_NAMES[item.kind]).join(" · ");
+  const heading = !own ? `提到${quotedList(labels)}的这一句`
+    : own + (labels.length ? ` <span class="pc-tag">划线处提到${quotedList(labels)}</span>` : "");
+  const focused = passage.steps.some((item) => item.kind === focus);
+  return `<button type="button" class="pc-quote${own ? "" : " pc-hit"}${focused ? " focus" : ""}" data-pop-context aria-expanded="${contextOpen}">` +
+    `<span class="pc-step">${heading}</span><span class="pc-q">${marked(passage.quote, concernRanges(passage.quote, passage))}</span></button>`;
+}
+
+// 展开前后文时，引文直接在原段落里标出来，不在上面再抄一遍。
+function contextHtml(card, passages, focus) {
+  const segments = [["上文", card.contextBefore, "pc-around"], ["这段原话", card.text, "pc-main"], ["下文", card.contextAfter, "pc-around"]]
+    .filter(([, text]) => text);
+  const placed = new Map();
+  const apart = [];
+  for (const passage of passages) {
+    const home = segments.findIndex(([, text]) => text.includes(passage.quote));
+    if (home < 0) apart.push(passage);
+    else placed.set(home, [...(placed.get(home) ?? []), passage]);
+  }
+  const blocks = segments.map(([label, text, cls], index) => {
+    const here = placed.get(index) ?? [];
+    const ranges = here.flatMap((passage) => [
+      ...passage.steps.filter((item) => item.quote !== text).map((item) => rangeIn(text, item.quote, "pc-here")),
+      ...concernRanges(text, passage)
+    ]);
+    const bold = [...new Set(here.flatMap((passage) => passage.steps.filter((item) => item.quote !== text).map((item) => STEP_NAMES[item.kind])))];
+    const labels = [...new Set(here.flatMap((passage) => passage.concerns.map((item) => item.label)))];
+    const notes = (bold.length ? `，加粗的是${bold.join("和")}` : "") + (labels.length ? `，划线处提到${quotedList(labels)}` : "");
+    return `<div class="${cls}"><span class="pc-step">${label}${notes}</span><p>${marked(text, ranges)}</p></div>`;
+  }).join("");
+  return apart.map((passage) => passageHtml(passage, focus, true)).join("") +
+    `<div class="pc-context">${blocks}</div>` +
+    '<button type="button" class="link pc-less" data-pop-context aria-expanded="true">收起前后文</button>';
 }
 
 export function personHtml(model, cardId, { now, focus = "event", contextOpen = false, concernsOn = new Set() }) {
   const card = model.cards.get(cardId);
   const pin = model.pins.get(model.pinOf.get(cardId));
   const turn = model.switches.find((item) => item.cardId === cardId);
-  const hits = model.concerns.filter(({ key }) => concernsOn.has(key) && concernQuote(card, key));
-  const event = card.event?.quote;
-  const later = card.later?.quote;
+  const passages = passagesOf(model, card, concernsOn);
   const matches = otherRoadMatches(model, cardId);
 
   return '<header class="pc-head">' +
@@ -68,12 +132,9 @@ export function personHtml(model, cardId, { now, focus = "event", contextOpen = 
     closeButton + "</header>" +
     (turn ? `<p class="pc-turn">中途换了路：${esc(pathName(model, turn.from))} <i aria-hidden="true"></i> ${esc(pathName(model, turn.to))}</p>`
       : `<p class="pc-where">${esc(pathName(model, card.path))}${pin ? ` · <span class="pin-name${pin.labelByAI ? " ai" : ""}">${esc(pin.label)}</span>` : ""}</p>`) +
-    hits.map(({ key, label }) => `<figure class="pc-hit"><figcaption>提到「${esc(label)}」的这一句</figcaption>` +
-      `<blockquote>${esc(concernQuote(card, key))}</blockquote></figure>`).join("") +
     '<div class="pc-quotes">' +
-    (event ? quoteButton("这一步", event, contextOpen, focus === "event" ? " focus" : "") : quoteButton("原话", card.text, contextOpen)) +
-    (later ? quoteButton("后来", later, contextOpen, " is-later" + (focus === "later" ? " focus" : "")) : "") +
-    (contextOpen ? contextHtml(card) : '<p class="pc-hint">点原话看前后文</p>') +
+    (contextOpen ? contextHtml(card, passages, focus)
+      : passages.map((passage) => passageHtml(passage, focus, false)).join("") + '<p class="pc-hint">点原话看前后文</p>') +
     "</div>" +
     footHtml(card, now) +
     (matches.length ? '<div class="pc-actions"><button type="button" class="btn quiet" data-pop-compare>看另一条路上的</button></div>' : "");
