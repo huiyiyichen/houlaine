@@ -188,9 +188,9 @@ function nextHtml(ctx, cardId) {
   const state = laterState(model, view, cardId);
   let main = "";
   if (state === "open") {
-    main = `<button type="button" class="later-btn open" data-later="${id}" aria-expanded="true">收起支路</button>`;
+    main = `<button type="button" class="btn quiet later-btn open" data-later="${id}" aria-expanded="true">收起支路</button>`;
   } else if (state === "closed" || state === "frontier") {
-    main = `<button type="button" class="later-btn" data-later="${id}" aria-expanded="false">后来呢？</button>`;
+    main = `<button type="button" class="btn later-btn" data-later="${id}" aria-expanded="false">后来呢？</button>`;
   } else if (state === "busy") {
     main = searching("看山正在去知乎找走到这一步的人…");
   } else if (state === "error") {
@@ -237,7 +237,7 @@ function signHtml(ctx, pin, parentId) {
   else if (view.noMore.has(pin.id)) more = '<span class="sign-none">这一步暂时没找到更多人</span>';
   return `<div class="branch-sign${inClass(ctx, `sign:${pin.id}`)}" data-key="sign:${id}" data-sign="${id}" ` +
     `data-from="${esc(parentId)}" data-from-name="${esc(authorOf(model.cards.get(parentId)))}">` +
-    `<p class="sign${pin.labelByAI ? " ai" : ""}"><b>${esc(pin.label)}</b>${pin.labelByAI ? "<small>看山归纳</small>" : ""}</p>` +
+    `<p class="way-sign${pin.labelByAI ? " ai" : ""}"><span><b>${esc(pin.label)}</b>${pin.labelByAI ? "<small>看山归纳</small>" : ""}</span></p>` +
     more + "</div>";
 }
 

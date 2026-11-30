@@ -263,7 +263,9 @@ describe("走一遍：支路", () => {
     const second = stopOf(page, "a3");
     const third = stopOf(page, "a5");
     assert.equal(second.parent, third.parent, "第 2 层和第 3 层的卡不在同一层容器里，宽度会不一样");
-    for (const sign of byClass(page, "sign")) assert.match(text(sign), /看山归纳/);
+    const signs = byClass(page, "way-sign");
+    assert.ok(signs.length >= 2);
+    for (const sign of signs) assert.match(text(sign), /看山归纳/);
   });
 
   test("“后来呢？”单独成按钮；接不下去时写明原因，并能自己来说", () => {
@@ -448,4 +450,20 @@ describe("路尽头", () => {
     assert.doesNotMatch(text(section), /圆桌|带路/);
     assert.match(text(byClass(section, "sample")[0]), /一共 9 段知乎经历：读博 7 段，去工作 2 段/);
   });
+});
+
+// 多一个或少一个花括号，浏览器会把紧跟着的整段样式丢掉（减少动态效果那段就这么失效过）
+test("样式表花括号成对，“减少动态效果”那段在最外层", async () => {
+  const { readFileSync } = await import("node:fs");
+  const css = readFileSync(new URL("./styles.css", import.meta.url), "utf8")
+    .replace(/\/\*[\s\S]*?\*\//g, "").replace(/url\("[^"]*"\)/g, "url()");
+  let depth = 0;
+  let calmDepth = -1;
+  for (const match of css.matchAll(/@media \(prefers-reduced-motion: reduce\)|[{}]/g)) {
+    if (match[0] === "{") depth += 1;
+    else if (match[0] === "}") assert.ok((depth -= 1) >= 0, "多了一个右花括号");
+    else calmDepth = depth;
+  }
+  assert.equal(depth, 0, "有花括号没关上");
+  assert.equal(calmDepth, 0);
 });

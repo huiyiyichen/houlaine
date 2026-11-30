@@ -1,6 +1,7 @@
-import { esc, isArticleUrl, personHtml, safeZhihuUrl } from "./cards.js";
-import { mapScreenHtml, mountMapScreen } from "./map-view.js";
-import { buildModel, concernsFromAnswers, createRenderer, layoutFinding, newView, reveal, turnOnConcern } from "./tree.js";
+import { esc, isArticleUrl, safeZhihuUrl, voiceHtml } from "./cards.js";
+import { mountWalk } from "./walk-view.js";
+import { buildModel, concernsFromAnswers, createRenderer, layoutFinding } from "./tree.js";
+import { newWalkView, trunkCards, walkContext, walkHtml } from "./walk.js";
 
 (function () {
   "use strict";
@@ -8,7 +9,7 @@ import { buildModel, concernsFromAnswers, createRenderer, layoutFinding, newView
   var app = document.getElementById("app");
   var stepsEl = document.getElementById("steps");
   var toastEl = document.getElementById("toast");
-  var STEPS = [["ask", "说处境"], ["map", "岔路口地图"], ["later", "后来呢"]];
+  var STEPS = [["ask", "说处境"], ["walk", "走一遍"], ["later", "后来呢"]];
   var NOW = new Date().getFullYear();
   var SVGNS = "http://www.w3.org/2000/svg";
   // 全站唯一一处不经原话核对的引号内容：演示文案，页面上不带标记（docs/12 第二节）。
@@ -32,13 +33,13 @@ import { buildModel, concernsFromAnswers, createRenderer, layoutFinding, newView
     tags: [],
     tagHistory: [],
     pathShown: "a",
-    views: {},        // 每张地图点开到哪了
-    previews: {},     // 预置路口的地图数据：追问页要先知道回答能不能打开开关
+    views: {},        // 每个路口走到哪了：开着哪条支路、哪些开关
+    previews: {},     // 预置路口的数据：追问页要先知道回答能不能打开开关
     myNodes: {},      // 你自己长上去的枝，只在本次浏览里
     replay: false,
     landing: null,
     pinOrigin: null,  // 从哪个空心芽进来写后来的
-    pinChoice: null,  // 没有来路时，正在让用户挑图钉的那张地图
+    pinChoice: null,  // 没有来路时，正在让用户挑挂在哪一步的那个路口
     crossroads: [],
     hotCrossroad: null,
     laterStep: 0,
@@ -175,12 +176,12 @@ import { buildModel, concernsFromAnswers, createRenderer, layoutFinding, newView
   var cleanupHome = null;
   var finishOpening = null;
   var cancelSearch = null;
-  var mapController = null;
+  var walkController = null;
 
-  function endMap() {
-    if (mapController) {
-      mapController.destroy();
-      mapController = null;
+  function endWalk() {
+    if (walkController) {
+      walkController.destroy();
+      walkController = null;
     }
   }
 
@@ -282,13 +283,13 @@ import { buildModel, concernsFromAnswers, createRenderer, layoutFinding, newView
     var clean = String(rawHash || "").trim();
     if (!clean || clean === "#" || clean === "#/") return { screen: "home", explicit: clean === "#/" };
     if (clean === "#later" || clean === "#/later") return { screen: "later", explicit: true };
-    var liveMatch = /^#\/journey\/([a-z0-9-]+)\/map$/i.exec(clean);
+    var liveMatch = /^#\/journey\/([a-z0-9-]+)\/(walk|map)$/i.exec(clean);
     if (liveMatch) {
-      return { screen: "map", journeyId: liveMatch[1], live: true, explicit: true };
+      return { screen: "walk", journeyId: liveMatch[1], live: true, explicit: true };
     }
-    var presetMatch = /^#\/([a-z0-9-]+)\/(ask|map)$/i.exec(clean);
+    var presetMatch = /^#\/([a-z0-9-]+)\/(ask|walk|map)$/i.exec(clean);
     if (presetMatch) {
-      return { screen: presetMatch[2].toLowerCase(), presetId: presetMatch[1], explicit: true };
+      return { screen: presetMatch[2].toLowerCase() === "ask" ? "ask" : "walk", presetId: presetMatch[1], explicit: true };
     }
     return { screen: "home", explicit: false };
   }
@@ -299,10 +300,10 @@ import { buildModel, concernsFromAnswers, createRenderer, layoutFinding, newView
     if (screen === "ask" && state.outline && state.outline.prepared && state.outline.id) {
       return "#/" + encodeURIComponent(state.outline.id) + "/ask";
     }
-    if (screen === "map" && D && D.id) {
+    if (screen === "walk" && D && D.id) {
       return D.prepared
-        ? "#/" + encodeURIComponent(D.id) + "/map"
-        : "#/journey/" + encodeURIComponent(D.id) + "/map";
+        ? "#/" + encodeURIComponent(D.id) + "/walk"
+        : "#/journey/" + encodeURIComponent(D.id) + "/walk";
     }
     return null;
   }
@@ -351,6 +352,7 @@ import { buildModel, concernsFromAnswers, createRenderer, layoutFinding, newView
   function onMotionChange(e) {
     calm = e.matches;
     if (calm && finishOpening) finishOpening();
+    if (walkController) walkController.refresh();
     document.querySelectorAll("img[data-kanshan]").forEach(function (img) {
       var name = img.dataset.kanshan;
       if (name === "wave") img.src = kanshan("wave");
@@ -389,10 +391,10 @@ import { buildModel, concernsFromAnswers, createRenderer, layoutFinding, newView
     var hasJourney = Boolean(D && Array.isArray(D.cards) && D.cards.length);
     var steps = state.screen === "later" && !state.contribution && !hasJourney ? STEPS.slice(2) : STEPS;
     var order = steps.map(function (s) { return s[0]; });
-    var at = order.indexOf(state.screen === "search" ? "map" : state.screen);
+    var at = order.indexOf(state.screen === "search" ? "walk" : state.screen);
     stepsEl.innerHTML = at < 0 ? "" : steps.map(function (s, i) {
       var cls = i === at ? "now" : i < at ? "done" : "";
-      var clickable = hasJourney && i !== at && (s[0] === "map" || s[0] === "later");
+      var clickable = hasJourney && i !== at && (s[0] === "walk" || s[0] === "later");
       if (clickable) {
         return '<button type="button" class="step-btn ' + cls + '" data-step-go="' + s[0] + '">' + s[1] + "</button>";
       }
@@ -737,7 +739,7 @@ import { buildModel, concernsFromAnswers, createRenderer, layoutFinding, newView
     }
   }
 
-  // 只有这道题里某个回答真能打开一个开关时才这么说。实时问路的地图还没生成，没法知道，就不说。
+  // 只有这道题里某个回答真能打开一个开关时才这么说。实时问路的人还没找到，没法知道，就不说。
   function askNote() {
     var outline = state.outline;
     var question = outline && outline.questions && outline.questions[state.qIndex];
@@ -777,7 +779,7 @@ import { buildModel, concernsFromAnswers, createRenderer, layoutFinding, newView
       "</section>";
   }
 
-  /* ---------- 找人：核对通过的人一个个冒到地图上 ---------- */
+  /* ---------- 找人：核对通过的人一个个冒到路上 ---------- */
   function nearbyButtonsHtml(excludeId) {
     var nearby = readyCrossroads(excludeId);
     if (!nearby.length) return "";
@@ -906,20 +908,29 @@ import { buildModel, concernsFromAnswers, createRenderer, layoutFinding, newView
     renderer.update();
 
     function paintFound(contextOpen) {
-      pop.className = "pop pop-person pop-found";
-      pop.innerHTML = personHtml(model, openedCard, { now: NOW, contextOpen: contextOpen });
+      pop.className = "pop pop-found";
+      pop.innerHTML = '<button type="button" class="pop-close" data-pop-close aria-label="关掉">×</button>' +
+        voiceHtml(model, model.cards.get(openedCard), { now: NOW, context: contextOpen });
       pop.hidden = false;
     }
 
+    function toggleFoundContext() {
+      paintFound(pop.querySelector("[data-context]").getAttribute("aria-expanded") !== "true");
+      pop.querySelector("[data-context]").focus({ preventScroll: true });
+    }
+
     pop.addEventListener("click", function (e) {
-      var button = e.target.closest("button");
-      if (!button) return;
-      if ("popClose" in button.dataset) {
+      if (e.target.closest("[data-pop-close]")) {
         pop.hidden = true;
         renderer.element("found:" + openedCard).focus({ preventScroll: true });
-      } else if ("popContext" in button.dataset) {
-        paintFound(!pop.querySelector(".pc-context"));
-        pop.querySelector("[data-pop-context]").focus({ preventScroll: true });
+      } else if (e.target.closest("[data-context]") && !e.target.closest("a")) {
+        toggleFoundContext();
+      }
+    });
+    pop.addEventListener("keydown", function (e) {
+      if (e.target.closest("[data-context]") && (e.key === "Enter" || e.key === " ")) {
+        e.preventDefault();
+        toggleFoundContext();
       }
     });
 
@@ -1057,48 +1068,52 @@ import { buildModel, concernsFromAnswers, createRenderer, layoutFinding, newView
     start();
   }
 
-  /* ---------- 岔路口地图 ---------- */
+  /* ---------- 走一遍 ---------- */
   function viewFor(id) {
-    if (!state.views[id]) state.views[id] = newView();
+    if (!state.views[id]) state.views[id] = newWalkView();
     return state.views[id];
   }
 
-  function sparseNoteHtml() {
+  // 人太少时照实说，并给相近的路口
+  function walkBanner() {
     var coverage = D.coverage || {};
-    if (!coverage.sparse && !coverage.singlePath) return "";
-    return '<p class="sparse-note">这个路口，写下经历的人还很少。' +
-      readyCrossroads(D.prepared ? D.id : "").map(function (c) {
-        return '<button type="button" class="link" data-cross="' + esc(c.id) + '">' + esc(c.title) + "</button>";
-      }).join("") + "</p>";
+    var counts = { a: 0, b: 0 };
+    D.cards.forEach(function (c) { if (c.path === "a" || c.path === "b") counts[c.path]++; });
+    var singlePath = coverage.singlePath || (counts.a > 0 && counts.b === 0 ? "a" : counts.b > 0 && counts.a === 0 ? "b" : null);
+    var sparse = Boolean(coverage.sparse) || (!singlePath && Math.min(counts.a, counts.b) < 2);
+    if (!singlePath && !sparse) return "";
+    var nearby = readyCrossroads(D.prepared ? D.id : "");
+    var message = singlePath
+      ? "目前只找到「" + D.paths[singlePath].name + "」的亲身经历，「" + D.paths[singlePath === "a" ? "b" : "a"].name + "」整条路暂时还是空白。"
+      : "这个路口，知乎上写下经历的人还很少。可以先看看已找到的讲述，也可以去看看相近的路口。";
+    return '<div class="sparse-banner" role="status"><p>' + esc(message) +
+      ' <button class="link" type="button" data-go="home">看看其他路口</button></p>' +
+      (nearby.length ? '<div class="choice-row">' + nearby.map(function (c) {
+        return '<button type="button" class="btn quiet" data-cross="' + esc(c.id) + '">' + esc(c.title) + "</button>";
+      }).join("") + "</div>" : "") + "</div>";
   }
 
-  function map() {
+  function walk() {
     if (!D || !Array.isArray(D.cards)) {
-      return '<section class="search"><p class="notice" role="status">正在加载这张岔路口地图…</p></section>';
+      return '<section class="search"><p class="notice" role="status">正在加载这个路口的经历…</p></section>';
     }
-    var mine = state.myNodes[D.id] || [];
-    return mapScreenHtml({
-      journey: D,
-      userNodes: mine,
-      view: viewFor(D.id),
-      pathShown: state.pathShown,
-      heading: chars(D.title),
-      sparseHtml: sparseNoteHtml(),
-      publishHref: mine.length && state.draft ? mine[mine.length - 1].publishHref : ""
+    var model = buildModel(D, state.myNodes[D.id] || []);
+    var view = viewFor(D.id);
+    return walkHtml(walkContext({ journey: D, model: model, view: view, now: NOW, pathShown: state.pathShown }), {
+      heading: chars(D.title), sparseHtml: walkBanner(), walkerSrc: kanshan("stroll")
     });
   }
 
-  function afterMap() {
-    var root = document.getElementById("mapScreen");
+  function afterWalk() {
+    var root = document.getElementById("walkScreen");
     if (!D || !root) return;
-    var replay = state.replay;
+    var journey = D;
     var landing = state.landing;
-    state.replay = false;
     state.landing = null;
-    mapController = mountMapScreen(root, {
-      journey: D,
-      view: viewFor(D.id),
-      userNodes: function () { return state.myNodes[D.id] || []; },
+    walkController = mountWalk(root, {
+      journey: journey,
+      view: viewFor(journey.id),
+      userNodes: function () { return state.myNodes[journey.id] || []; },
       calm: function () { return calm; },
       now: NOW,
       side: function () { return state.pathShown; },
@@ -1106,15 +1121,16 @@ import { buildModel, concernsFromAnswers, createRenderer, layoutFinding, newView
       api: api,
       toast: toast,
       persist: persistSession,
-      contribute: function (origin) { beginInterview(origin.path, true, { origin: origin }); },
-      walkerSrc: function () { return kanshan("stroll"); },
-      replay: replay,
+      contribute: function (origin) {
+        if (!origin) return beginInterview("", false, { fromWalk: true });
+        beginInterview(origin.path, true, { origin: origin });
+      },
       landing: landing
     });
   }
 
-  /* ---------- 把你写的后来长回地图上 ---------- */
-  // 找出这段后来能长到哪张地图上。对不上任何一张就返回 null，不借别的路口顶替。
+  /* ---------- 把你写的后来长回路上 ---------- */
+  // 找出这段后来能长到哪个路口上。对不上任何一个就返回 null，不借别的路口顶替。
   function pinTarget() {
     if (!state.trace) return null;
     var origin = state.pinOrigin;
@@ -1132,10 +1148,11 @@ import { buildModel, concernsFromAnswers, createRenderer, layoutFinding, newView
     return safeZhihuUrl(state.trace && state.trace.url) || safeZhihuUrl(recommended && recommended.url) || "https://www.zhihu.com/";
   }
 
+  // 没有来路时让用户自己挑：主路和支路上的每个岔口都可以挂
   function pinChooserHtml(journey) {
     var model = buildModel(journey);
     var pins = Array.from(model.pins.values());
-    return '<div class="pin-choose" id="pinChooser" tabindex="-1"><h3>你这段经历，长在哪个图钉上？</h3>' +
+    return '<div class="pin-choose" id="pinChooser" tabindex="-1"><h3>你这段经历，接在哪一步？</h3>' +
       ["a", "b"].map(function (path) {
         var name = (model.paths[path] && model.paths[path].name) || "";
         var own = pins.filter(function (pin) { return pin.path === path; });
@@ -1143,29 +1160,48 @@ import { buildModel, concernsFromAnswers, createRenderer, layoutFinding, newView
           (own.length ? own.map(function (pin) {
             return '<button type="button" class="pin-option" data-pin-pick="' + esc(pin.id) + '">' +
               '<span class="pin-name' + (pin.labelByAI ? " ai" : "") + '">' + esc(pin.label) + "</span></button>";
-          }).join("") : '<button type="button" class="pin-option" data-pin-road="' + path + '">直接长在「' + esc(name) + "」这条路上</button>") +
+          }).join("") : '<button type="button" class="pin-option" data-pin-road="' + path + '">直接接在「' + esc(name) + "」这条路上</button>") +
           "</div></div>";
       }).join("") +
       (pins.some(function (pin) { return pin.labelByAI; }) ? '<p class="pin-choose-note">绿色的岔口名由看山归纳</p>' : "") +
       "</div>";
   }
 
-  function landOnMap(journey, pinId, path) {
+  // 你的卡长在哪：有来路就接在那个人下面（或顶掉那张空白卡），挑了岔口就接在那一组最后一个人下面
+  function placeFor(journey, spot) {
+    var model = buildModel(journey);
+    if (spot.afterCardId && model.cards.has(spot.afterCardId)) {
+      return { afterCardId: spot.afterCardId, stage: null, pinId: model.pinOf.get(spot.afterCardId) || null };
+    }
+    var pin = spot.pinId ? model.pins.get(spot.pinId) : null;
+    var lastPinId = model.trunkPins[spot.path][model.trunkPins[spot.path].length - 1] || null;
+    if (pin) {
+      var ordered = pin.cardIds.slice().sort(function (l, r) {
+        var a = model.cards.get(l), b = model.cards.get(r);
+        return (a.stage - b.stage) || ((b.votes || 0) - (a.votes || 0));
+      });
+      return { afterCardId: ordered[ordered.length - 1], stage: null, pinId: pin.id };
+    }
+    var stages = (journey.stages || []).map(function (s) { return s.id; });
+    var used = trunkCards(model)[spot.path].map(function (id) { return model.cards.get(id).stage; });
+    var stage = typeof spot.stage === "number" ? spot.stage
+      : used.length ? Math.max.apply(null, used) : (stages.length ? stages[0] : 0);
+    return { afterCardId: null, stage: stage, pinId: lastPinId };
+  }
+
+  function landOnRoad(journey, spot) {
     D = journey;
     var paragraphs = (Array.isArray(state.draft.sections) ? state.draft.sections : []).map(function (s) { return s.text; }).filter(Boolean);
     if (!paragraphs.length) paragraphs = state.answers.filter(Boolean);
-    var mine = { id: "mine-" + Date.now(), pinId: pinId, path: path, paragraphs: paragraphs, publishHref: draftPublishHref() };
+    var mine = Object.assign({ id: "mine-" + Date.now(), path: spot.path, paragraphs: paragraphs, publishHref: draftPublishHref() },
+      placeFor(journey, spot));
     if (!state.myNodes[D.id]) state.myNodes[D.id] = [];
     state.myNodes[D.id].push(mine);
-    if (pinId) {
-      var model = buildModel(D);
-      reveal(viewFor(D.id), model, model.pins.get(pinId).cardIds[0]);
-    }
-    state.pathShown = path;
+    state.pathShown = spot.path;
     state.landing = mine.id;
     state.pinChoice = null;
     persistSession();
-    go("map");
+    go("walk");
   }
 
   /* ---------- 后来呢（含知乎 OAuth 闭环 + 免登录采访） ---------- */
@@ -1406,8 +1442,8 @@ import { buildModel, concernsFromAnswers, createRenderer, layoutFinding, newView
       var target = pinTarget();
       var pinButton = !target ? ""
         : target.origin
-          ? '<button type="button" class="btn" data-pin-origin>长到刚才那张图上</button>'
-          : '<button type="button" class="btn" data-pin-choose aria-expanded="' + Boolean(state.pinChoice) + '">在地图上给它找个图钉</button>';
+          ? '<button type="button" class="btn" data-pin-origin>长到刚才那条路上</button>'
+          : '<button type="button" class="btn" data-pin-choose aria-expanded="' + Boolean(state.pinChoice) + '">在路上给它找个位置</button>';
       var publishHref = safeZhihuUrl(state.trace.url) || "https://www.zhihu.com/";
       var hasSourceUrl = Boolean(safeZhihuUrl(state.trace.url));
       var activeYear = (traceMeta && traceMeta.year) || state.trace.year || state.laterYear || "";
@@ -1469,12 +1505,17 @@ import { buildModel, concernsFromAnswers, createRenderer, layoutFinding, newView
     }
   }
 
-  var SCREENS = { home: home, ask: ask, search: search, map: map, later: later };
-  var AFTER = { home: afterHome, ask: afterAsk, search: afterSearch, map: afterMap, later: afterLater };
+  var SCREENS = { home: home, ask: ask, search: search, walk: walk, later: later };
+  var AFTER = { home: afterHome, ask: afterAsk, search: afterSearch, walk: afterWalk, later: afterLater };
 
   function render() {
-    endMap();
+    endWalk();
     endSearch();
+    // 旧的 #/<id>/map 链接改写成走一遍
+    if (state.screen === "walk" && /\/map$/.test(window.location.hash)) {
+      window.history.replaceState(null, "", window.location.pathname + window.location.search + window.location.hash.replace(/map$/, "walk"));
+      lastSyncedHash = window.location.hash;
+    }
     app.innerHTML = SCREENS[state.screen]();
     renderSteps();
     if (AFTER[state.screen]) AFTER[state.screen]();
@@ -1491,17 +1532,15 @@ import { buildModel, concernsFromAnswers, createRenderer, layoutFinding, newView
   /* ---------- 事件 ---------- */
   function showJourney(result) {
     D = result;
-    var view = state.views[D.id] = newView();
-    // 进地图时，追问里回答过、又能点亮人的开关先替用户打开（docs/13 4.3）
-    var model = buildModel(D);
-    concernsFromAnswers(model, state.tags).forEach(function (key) { turnOnConcern(view, model, key); });
+    var view = state.views[D.id] = newWalkView();
+    // 进走一遍时，追问里回答过、又能点亮人的开关先替用户打开（docs/13 4.3）。只点亮，不替他展开支路
+    concernsFromAnswers(buildModel(D), state.tags).forEach(function (key) { view.concernsOn.add(key); });
     var countA = (result.cards || []).filter(function (c) { return c.path === "a"; }).length;
     var countB = (result.cards || []).filter(function (c) { return c.path === "b"; }).length;
     state.pathShown = countA === 0 && countB > 0 ? "b" : "a";
     state.searchIssue = null;
-    state.replay = true;
     persistSession();
-    go("map");
+    go("walk");
   }
 
   async function pending(control, label, request, done, failed) {
@@ -1552,7 +1591,7 @@ import { buildModel, concernsFromAnswers, createRenderer, layoutFinding, newView
       state.laterChoiceDraft = "";
       state.laterPresetId = "";
       state.laterPresetChoices = null;
-      state.laterLead = (opts && opts.fromMap)
+      state.laterLead = (opts && opts.fromWalk)
         ? "眼前这条路你还在想，但你一定也走过别的岔路口"
         : "";
     }
@@ -1936,9 +1975,9 @@ import { buildModel, concernsFromAnswers, createRenderer, layoutFinding, newView
 
     if (d.stepGo) {
       if (d.stepGo === "later") {
-        return beginInterview("", false, { fromMap: state.screen === "map" });
+        return beginInterview("", false, { fromWalk: state.screen === "walk" });
       }
-      if (d.stepGo === "map" && D && Array.isArray(D.cards) && D.cards.length) {
+      if (d.stepGo === "walk" && D && Array.isArray(D.cards) && D.cards.length) {
         return go(d.stepGo);
       }
       return;
@@ -2181,13 +2220,13 @@ import { buildModel, concernsFromAnswers, createRenderer, layoutFinding, newView
     if ("pinOrigin" in d) {
       var target = pinTarget();
       if (!state.draft || !target || !target.origin) return;
-      return landOnMap(target.origin.journey, target.origin.pinId, target.origin.path);
+      return landOnRoad(target.origin.journey, target.origin);
     }
 
     if ("pinChoose" in d) {
       var chooseTarget = pinTarget();
       if (!state.draft || !chooseTarget) return;
-      return pending(t, "正在打开那张地图…", async function () {
+      return pending(t, "正在打开那个路口…", async function () {
         if (D && D.id === chooseTarget.journeyId) return D;
         return storageCache.liveJourneys[chooseTarget.journeyId] ||
           api("/api/journeys/" + encodeURIComponent(chooseTarget.journeyId));
@@ -2204,15 +2243,13 @@ import { buildModel, concernsFromAnswers, createRenderer, layoutFinding, newView
 
     if (d.pinPick !== undefined && state.pinChoice && state.draft) {
       var pickedPin = buildModel(state.pinChoice).pins.get(d.pinPick);
-      if (pickedPin) landOnMap(state.pinChoice, pickedPin.id, pickedPin.path);
+      if (pickedPin) landOnRoad(state.pinChoice, { pinId: pickedPin.id, path: pickedPin.path });
       return;
     }
 
     if (d.pinRoad !== undefined && state.pinChoice && state.draft) {
-      return landOnMap(state.pinChoice, null, d.pinRoad);
+      return landOnRoad(state.pinChoice, { pinId: null, path: d.pinRoad });
     }
-
-    if ("contributeOther" in d) return beginInterview("", false, { fromMap: true });
 
     if (d.laterPreset !== undefined) {
       var presetItem = LATER_PRESETS[+d.laterPreset];
@@ -2369,13 +2406,13 @@ import { buildModel, concernsFromAnswers, createRenderer, layoutFinding, newView
       }
       return go("ask", null, { fromHash: true });
     }
-    if (route.screen === "map" && (route.presetId || route.journeyId)) {
+    if (route.screen === "walk" && (route.presetId || route.journeyId)) {
       state.seenOpening = true;
       var targetId = route.live ? route.journeyId : route.presetId;
-      if (D && D.id === targetId) return go("map", null, { fromHash: true });
+      if (D && D.id === targetId) return go("walk", null, { fromHash: true });
       if (route.live && storageCache.liveJourneys[targetId]) {
         D = storageCache.liveJourneys[targetId];
-        return go("map", null, { fromHash: true });
+        return go("walk", null, { fromHash: true });
       }
       try {
         var fetched = await api("/api/journeys/" + encodeURIComponent(targetId));
@@ -2385,7 +2422,7 @@ import { buildModel, concernsFromAnswers, createRenderer, layoutFinding, newView
           if (!D.id) D.id = targetId;
           if (route.presetId && D.prepared === undefined) D.prepared = true;
           persistSession();
-          return go("map", null, { fromHash: true });
+          return go("walk", null, { fromHash: true });
         }
       } catch {}
       if (seq !== routeSeq) return;
@@ -2438,7 +2475,7 @@ import { buildModel, concernsFromAnswers, createRenderer, layoutFinding, newView
       return { authFlag: authFlag, pendingRoute: null };
     }
 
-    if (parsed.screen === "map") {
+    if (parsed.screen === "walk") {
       state.seenOpening = true;
       if (parsed.live && parsed.journeyId && storageCache.liveJourneys[parsed.journeyId]) {
         D = storageCache.liveJourneys[parsed.journeyId];
@@ -2481,7 +2518,7 @@ import { buildModel, concernsFromAnswers, createRenderer, layoutFinding, newView
   async function loadHome(boot) {
     var authFlag = boot && boot.authFlag;
     var pendingRoute = boot && boot.pendingRoute;
-    if (pendingRoute && pendingRoute.screen === "map") {
+    if (pendingRoute && pendingRoute.screen === "walk") {
       applyHashRoute(pendingRoute, { fromHash: true });
     }
     fetchHotCrossroad();
