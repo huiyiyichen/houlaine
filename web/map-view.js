@@ -163,7 +163,10 @@ export function mountMapScreen(root, ctx) {
     openPop({ kind: "compare", key: match.key, left, right, cardId, index, total: matches.length, anchor: `person:${cardId}` });
     // 下面要停对照面板，两个点里靠上的那个滚到屏幕顶部附近，尽量两头都露出来
     const higher = Math.min(...[left, right].map((id) => renderer.point(`person:${id}`)?.y ?? Infinity));
-    if (Number.isFinite(higher)) window.scrollBy({ top: stage.getBoundingClientRect().top + higher - 150, behavior: behavior() });
+    if (Number.isFinite(higher)) {
+      // 手机上顶栏和切换按钮占掉一截，要再靠下一点弧线才露得出来
+      window.scrollBy({ top: stage.getBoundingClientRect().top + higher - (narrow.matches ? 250 : 150), behavior: behavior() });
+    }
   }
 
   /* ---------- 走到最前沿：现场往下找 ---------- */

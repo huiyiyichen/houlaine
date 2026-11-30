@@ -31,8 +31,9 @@ export function buildModel(journey, userNodes = []) {
       if (!parentCard || parentCard.path !== raw.path || !quoteOf(parentCard.later)) continue;
       parentCardId = parent.cardId;
     } else if (parent?.type !== "trunk") continue;
+    // 走到这个图钉的凭据是 event 那一句原话，没有就不挂上去
     const own = (raw.cardIds ?? []).filter((id) =>
-      id !== parentCardId && cards.get(id)?.path === raw.path && !claimed.has(id));
+      id !== parentCardId && cards.get(id)?.path === raw.path && quoteOf(cards.get(id).event) && !claimed.has(id));
     const cardIds = [...new Set(own)];
     if (!cardIds.length) continue;
     cardIds.forEach((id) => claimed.add(id));
@@ -84,7 +85,9 @@ export function buildModel(journey, userNodes = []) {
   return {
     cards, pins, pinOf, childPins, trunkPins, switches, userNodes: mine,
     paths: journey?.paths ?? {},
-    concerns: (journey?.concerns ?? []).filter((item) => item && item.key && item.label),
+    // 没有任何一张卡会亮的开关不给用户看
+    concerns: (journey?.concerns ?? []).filter((item) => item && item.key && item.label &&
+      [...pinOf.keys()].some((id) => concernQuote(cards.get(id), item.key))),
     hasTree: Array.isArray(journey?.tree?.pins)
   };
 }
@@ -157,6 +160,8 @@ export function growFromLater(view, model, cardId) {
 /* ---------------- 布局：固定算法，同样的数据永远长成同一个样子 ---------------- */
 
 const SLOT = 72;
+// 改道线起点和那个人的高度差：每 6 像素试一个，从最顺眼的距离往两边找
+const SWITCH_OFFSETS = Array.from({ length: 52 }, (_, i) => 10 + i * 6).sort((l, r) => Math.abs(l - 46) - Math.abs(r - 46));
 const FIRST = 54;
 const SPINE = 16;
 const CHIP_HALF = 33;
@@ -342,18 +347,21 @@ export function layoutTree(model, view, { width, side = null, expandAll = false 
     };
     // 换几个起点高度，挑一条不从别人的点上穿过去的路线，免得看着像把两个人连在一起
     let best = null;
-    for (const offset of [44, 62, 28, 80, 52, 36, 70, 100, 122, 12, 92, 112, 146, 20, 134, 172, 200]) {
+    for (const offset of SWITCH_OFFSETS) {
       const y = Math.min(height - 40, Math.max(top - 46, person.y + (arriving ? -offset : offset)));
       const x = single ? (person.path === "a" ? width - 13 : 13) : trunkX(otherPath, y);
       const marker = { x, y };
       const curve = edgeCurve(edge, arriving ? marker : person, arriving ? person : marker);
-      const hits = crossings(curve, nodes, [person]) * 10 + (single ? 0 : markerClash(marker, otherPath, nodes));
+      // 穿过别人最不能忍，其次是别的图钉，最后才是记号挤在一起
+      const hits = crossings(curve, nodes.filter((node) => node.type !== "pin"), [person]) * 100 +
+        crossings(curve, nodes.filter((node) => node.type === "pin"), [person]) * 10 +
+        (single ? 0 : markerClash(marker, otherPath, nodes));
       if (!best || hits < best.hits) best = { hits, x, y };
       if (!hits) break;
     }
     addNode({
       key: edge.key, type: "switch", cardId: turn.cardId, path: otherPath, x: best.x, y: best.y,
-      dir: person.x > best.x ? 1 : -1, from: turn.from, to: turn.to, depth: 0
+      dir: person.x > best.x ? 1 : -1, from: turn.from, to: turn.to, depth: 0, edge: single
     });
     addEdge(edge);
   }
@@ -428,7 +436,7 @@ export function crossings(curves, nodes, own) {
 
 function markerClash(marker, path, nodes) {
   return nodes.filter((node) => node.path === path && (node.type === "pin" || node.type === "switch") &&
-    Math.abs(node.y - (node.type === "pin" ? 14 : 0) - marker.y) < 28 && Math.abs(node.x - marker.x) < 24).length;
+    Math.abs(node.y - (node.type === "pin" ? 18 : 0) - marker.y) < 22 && Math.abs(node.x - marker.x) < 24).length;
 }
 
 /* ---------------- 线的形状（全部是三次贝塞尔，便于“画线一样”长出来） ---------------- */
@@ -443,6 +451,16 @@ export function edgeCurve(edge, from, to) {
       [via, { x: via.x, y: via.y + 12 }, { x: end.x, y: via.y - 4 }, end]
     ];
   }
+  if (edge.kind === "switch") {
+    // 先平着横穿过去，快到那个人跟前才拐下去（离开的方向反过来画）
+    const arriving = edge.to.startsWith("person:");
+    const [person, far] = arriving ? [end, start] : [start, end];
+    const dx = far.x - person.x;
+    const via = { x: person.x + Math.sign(dx) * Math.min(40, Math.abs(dx) / 2), y: far.y };
+    const level = [far, mix(far, via, 1 / 3), mix(far, via, 2 / 3), via];
+    const drop = [via, { x: person.x, y: far.y }, { x: person.x, y: far.y + (person.y - far.y) * 0.35 }, person];
+    return arriving ? [level, drop] : [[...drop].reverse(), [...level].reverse()];
+  }
   return [singleCurve(edge, to, start, end)];
 }
 
@@ -454,12 +472,6 @@ function singleCurve(edge, to, start, end) {
   if (edge.kind === "later") {
     const sway = (to.dir || 1) * 5;
     return [start, { x: start.x + sway, y: start.y + dy * 0.36 }, { x: end.x - sway, y: start.y + dy * 0.68 }, end];
-  }
-  if (edge.kind === "switch") {
-    // 先沿着另一头的高度横穿过去，快到人跟前再拐下去
-    return edge.to.startsWith("person:")
-      ? [start, { x: start.x + dx * 0.62, y: start.y }, { x: end.x, y: start.y + dy * 0.1 }, end]
-      : [start, { x: start.x, y: end.y - dy * 0.1 }, { x: end.x - dx * 0.62, y: end.y }, end];
   }
   if (edge.kind === "compare") {
     const lift = Math.min(150, 70 + Math.abs(dx) * 0.12);
@@ -583,7 +595,11 @@ function drawNode(group, node, model, plain) {
     if (!plain) textEl(body, "你", { class: "tn-youtext", x: 0, y: 4.5, "text-anchor": "middle" });
   } else if (node.type === "switch") {
     el("path", { class: "tn-turn", d: "M0-8L8 0L0 8L-8 0Z" }, body);
-    if (!plain) textEl(body, "改道", { class: "tn-turntext", x: 0, y: -13, "text-anchor": "middle" });
+    if (!plain) {
+      textEl(body, "改道", node.edge
+        ? { class: "tn-turntext", x: 0, y: -13, "text-anchor": "middle" }
+        : { class: "tn-turntext", x: dir * 13, y: -5, "text-anchor": dir > 0 ? "start" : "end" });
+    }
   }
 }
 
@@ -665,7 +681,7 @@ export function createRenderer(host, { getModel, getLayout, calm, onActivate, pl
     const curves = edgeCurve(edge, from, to);
     const part = curvePath(curves, t);
     path.setAttribute("d", t <= 0 ? "" : part.d);
-    if (edge.kind === "switch") path.style.stroke = gradient(edge, curves[0]);
+    if (edge.kind === "switch") path.style.stroke = gradient(edge, [curves[0][0], null, null, curves[curves.length - 1][3]]);
     return part.tip;
   }
 
@@ -684,7 +700,8 @@ export function createRenderer(host, { getModel, getLayout, calm, onActivate, pl
     const follows = (node) => node.type === "chip" ? [`later:${node.cardId}`, 90]
       : node.type === "switch" ? [`person:${node.cardId}`, 120] : null;
     const roots = layout.nodes.filter((node) => freshNodes.has(node.key) && !incoming.has(node.key) && !follows(node));
-    const pinStep = replay ? Math.min(190, 1500 / Math.max(1, roots.length)) : 60;
+    // 回放：主干画 0.65 秒，图钉在随后 1.5 秒里依次落下，算上人冒出来，整段 2 到 3 秒
+    const pinStep = replay ? Math.min(450, 1500 / Math.max(1, roots.length - 1)) : 60;
     roots.sort((l, r) => l.y - r.y).forEach((node, i) => appear.set(node.key, (replay ? 650 : 0) + i * pinStep));
     let order = 0;
     const timeOf = (key) => {

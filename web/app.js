@@ -897,7 +897,7 @@ import { buildModel, createRenderer, layoutFinding, newView, reveal } from "./tr
       if (!button) return;
       if ("popClose" in button.dataset) {
         pop.hidden = true;
-        renderer.element("person:" + openedCard).focus({ preventScroll: true });
+        renderer.element("found:" + openedCard).focus({ preventScroll: true });
       } else if ("popContext" in button.dataset) {
         paintFound(!pop.querySelector(".pc-context"));
         pop.querySelector("[data-pop-context]").focus({ preventScroll: true });

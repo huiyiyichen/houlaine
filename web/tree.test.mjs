@@ -76,6 +76,15 @@ describe("画线规矩", () => {
     assert.deepEqual([...model.pins.keys()].sort(), ["again", "good", "self"]);
   });
 
+  test("没有“这一步”原话的卡不上图，更不会从它身上画出实线", () => {
+    const data = journey();
+    delete data.cards.find((item) => item.id === "a1").event;
+    const layout = full(data);
+    assert.ok(!keys(layout).includes("person:a1"));
+    assert.ok(!layout.edges.some((edge) => edge.key === "later:a1"));
+    assert.ok(!keys(layout).includes("pin:p2"), "接在它后面的那层也失去了凭据");
+  });
+
   test("成环的图钉挂不到主干上，不画也不会死循环", () => {
     const data = journey();
     data.tree.pins = [pin("x", "a", ["a1"], after("a3")), pin("y", "a", ["a3"], after("a1")), pin("p", "a", ["a2"])];
@@ -97,12 +106,12 @@ describe("画线规矩", () => {
 
 describe("线不能从别人身上穿过去", () => {
   // 穿过别人的点，看起来就像两个人连成了一个人
-  const check = (layout, kinds, label) => {
+  const check = (layout, kinds, label, targets = layout.nodes) => {
     const byKey = new Map(layout.nodes.map((node) => [node.key, node]));
     for (const edge of layout.edges.filter((item) => kinds.includes(item.kind))) {
       const curves = edgeCurve(edge, layout.anchors.get(edge.from), layout.anchors.get(edge.to));
       const own = [byKey.get(edge.from), byKey.get(edge.to)].filter(Boolean);
-      assert.equal(crossings(curves, layout.nodes, own), 0, `${label} ${edge.key} 穿过了别人的点`);
+      assert.equal(crossings(curves, targets, own), 0, `${label} ${edge.key} 穿过了别人的点`);
     }
   };
 
@@ -122,9 +131,30 @@ describe("线不能从别人身上穿过去", () => {
       const layout = layoutTree(model, newView(), { width, expandAll: true });
       assert.equal(layout.edges.filter((edge) => edge.kind === "switch").length, 4);
       check(layout, ["trail", "link", "switch"], `宽 ${width}`);
+      const pins = layout.nodes.filter((node) => node.type === "pin");
+      for (const marker of layout.nodes.filter((node) => node.type === "switch")) {
+        const covered = pins.filter((p) => Math.hypot(p.x - marker.x, p.y - 18 - marker.y) < 18);
+        assert.deepEqual(covered.map((p) => p.key), [], `宽 ${width} ${marker.key} 压在图钉上`);
+      }
     }
     for (const side of ["a", "b"]) {
       check(layoutTree(model, newView(), { width: 343, side, expandAll: true }), ["trail", "link"], `手机 ${side}`);
+    }
+  });
+
+  test("另外两个路口（按阶段分组、没有后来）整张展开也干净", async () => {
+    const [{ applyStageFallback }, { loadPrepared }, { stageNames, undatedStageName }] = await Promise.all([
+      import("../scripts/dev/tree-spec-phd.mjs"), import("../server/prepared.js"), import("../server/presets.js")
+    ]);
+    const { prepared } = await loadPrepared();
+    for (const id of ["city", "exam"]) {
+      const model = buildModel(applyStageFallback(prepared.get(id), stageNames, undatedStageName));
+      for (const width of [1084, 1480]) {
+        const layout = layoutTree(model, newView(), { width, expandAll: true });
+        check(layout, ["trail", "link"], `${id} 宽 ${width}`);
+        // 这两张图改道多、挤，改道线允许蹭到别的图钉，但绝不许穿过别人
+        check(layout, ["switch"], `${id} 宽 ${width}`, layout.nodes.filter((node) => node.type !== "pin"));
+      }
     }
   });
 
@@ -205,6 +235,13 @@ describe("在意什么与另一条路", () => {
     Object.assign(value.cards.find((item) => item.id === "b2"), hit("advisor"));
     return value;
   };
+
+  test("没有任何一张卡会亮的开关不显示", () => {
+    const value = data();
+    value.concerns.push({ key: "regret", label: "怕后悔" }, { key: "fit", label: "怕不适合" });
+    value.cards.find((item) => item.id === "a1").concerns = [{ key: "fit" }]; // 有 key 没原话，不算
+    assert.deepEqual(buildModel(value).concerns.map((item) => item.key), ["money", "advisor"]);
+  });
 
   test("只配另一条路上提到同一件事的人", () => {
     const model = buildModel(data());

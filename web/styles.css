@@ -532,8 +532,8 @@ g.tn-chip.busy .tn-body { animation: chipBusy 1s ease-in-out infinite; }
 .poster-holder { position: absolute; left: -20000px; top: 0; width: 1480px; }
 .plain .tn { cursor: default; }
 .plain .tn-body { scale: 1.4; }
-.plain .trunk-bed { stroke-width: 34; }
-.plain .trunk-line { stroke-width: 16; }
+.plain .trunk-bed { stroke-width: 24; }
+.plain .trunk-line { stroke-width: 14; }
 .plain .te-later { stroke-width: 8; }
 .plain .te-trail, .plain .te-link { stroke-width: 5.5; stroke-dasharray: .1 9; }
 .plain .te-stub { stroke-width: 4; }
