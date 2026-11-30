@@ -1,5 +1,6 @@
-import { saveMapImage } from "./map-export.js";
-import { mountNeuralGraph } from "./graph.js";
+import { esc, isArticleUrl, personHtml, safeZhihuUrl } from "./cards.js";
+import { mapScreenHtml, mountMapScreen } from "./map-view.js";
+import { buildModel, createRenderer, layoutFinding, newView, reveal } from "./tree.js";
 
 (function () {
   "use strict";
@@ -7,8 +8,7 @@ import { mountNeuralGraph } from "./graph.js";
   var app = document.getElementById("app");
   var stepsEl = document.getElementById("steps");
   var toastEl = document.getElementById("toast");
-  var STEPS = [["ask", "说处境"], ["search", "找过来人"], ["walk", "走一遍"], ["map", "岔路口地图"], ["later", "后来呢"]];
-  var STAGE_TITLES = ["刚做决定", "一年后", "三年前后", "更久以后", "没提具体年份"];
+  var STEPS = [["ask", "说处境"], ["map", "岔路口地图"], ["later", "后来呢"]];
   var NOW = new Date().getFullYear();
   var SVGNS = "http://www.w3.org/2000/svg";
   // 全站唯一一处不经原话核对的引号内容：演示文案，必须带“开场示例”标记（docs/12 第二节）。
@@ -33,20 +33,16 @@ import { mountNeuralGraph } from "./graph.js";
     tags: [],
     tagHistory: [],
     pathShown: "a",
-    walkFilter: "all",
+    views: {},        // 每张地图点开到哪了
+    myNodes: {},      // 你自己长上去的枝，只在本次浏览里
+    replay: false,
+    landing: null,
+    pinOrigin: null,  // 从哪个空心芽进来写后来的
+    pinChoice: null,  // 没有来路时，正在让用户挑图钉的那张地图
     crossroads: [],
     hotCrossroad: null,
-    sliderWeights: {},
-    remainingExpands: 3,
-    expandBusy: false,
-    expandedCards: {},
-    walkCounterFor: {},
     laterStep: 0,
-    userPins: {},
-    pendingPinCard: null,
     live: true,
-    chatReady: true,
-    zhidaReady: false,
     oauthReady: false,
     quotaExhausted: false,
     ready: false,
@@ -60,18 +56,6 @@ import { mountNeuralGraph } from "./graph.js";
     clarifyError: "",
     clarifyBoundary: null,
     clarifyRefined: false,
-    chat: {
-      journeyKey: "",
-      messages: [],
-      draft: "",
-      pending: false,
-      reqId: 0,
-      abortCtrl: null,
-      stream: null,
-      error: "",
-      retryQuestion: "",
-      boundary: null
-    },
     contribution: null,
     laterLead: "",
     laterYear: "",
@@ -166,70 +150,6 @@ import { mountNeuralGraph } from "./graph.js";
     return json || {};
   }
 
-  function esc(s) {
-    if (s === null || s === undefined) return "";
-    return String(s).replace(/[&<>"']/g, function (c) {
-      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
-    });
-  }
-
-  var BLOCKED_HOST_SUFFIXES = [
-    ".localhost", ".local", ".internal", ".lan", ".home", ".arpa",
-    ".localdomain", ".corp", ".intranet", ".private", ".test", ".invalid"
-  ];
-
-  function safePublicHttpsUrl(raw) {
-    if (typeof raw !== "string") return "";
-    var trimmed = raw.trim();
-    if (!trimmed || trimmed.length > 2048 || /[\u0000-\u001f\u007f\s]/.test(trimmed)) return "";
-    var parsed;
-    try {
-      parsed = new URL(trimmed);
-    } catch {
-      return "";
-    }
-    if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.port) return "";
-    var rawHost = parsed.hostname.toLowerCase();
-    if (!rawHost || rawHost.startsWith("[") || rawHost.includes(":")) return "";
-    var host = rawHost.replace(/\.+$/, "");
-    if (!host || host === "localhost" || !host.includes(".")) return "";
-    if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(host) || /^(?:0x[0-9a-f]+|\d+)$/i.test(host)) return "";
-    if (BLOCKED_HOST_SUFFIXES.some(function (suffix) { return host.endsWith(suffix); })) return "";
-    if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(host)) {
-      return "";
-    }
-    return parsed.href;
-  }
-
-  function safeZhihuUrl(raw) {
-    if (typeof raw !== "string") return "";
-    var trimmed = raw.trim();
-    if (!trimmed) return "";
-    try {
-      var parsed = new URL(trimmed);
-      if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.port) return "";
-      var host = parsed.hostname.toLowerCase();
-      if (host !== "www.zhihu.com" && host !== "zhuanlan.zhihu.com" && host !== "zhihu.com") return "";
-      return parsed.href;
-    } catch {
-      return "";
-    }
-  }
-
-  function isArticleUrl(url, kind) {
-    if (kind === "article") return true;
-    return typeof url === "string" && url.includes("zhuanlan.zhihu.com");
-  }
-
-  function formatQuote(text) {
-    var clean = String(text || "").trim();
-    if (!clean) return "";
-    if ((clean.startsWith("“") && clean.endsWith("”")) || (clean.startsWith("「") && clean.endsWith("」"))) {
-      return clean;
-    }
-    return "“" + clean + "”";
-  }
-
   function chars(text, delay) {
     var safeText = String(text || "");
     return '<span class="chars" style="--d:' + (delay || 0) + 'ms"><span class="sr-only">' + esc(safeText) + "</span>" +
@@ -244,26 +164,6 @@ import { mountNeuralGraph } from "./graph.js";
     return el;
   }
 
-  function countTo(el, from, to, ms) {
-    if (!el) return;
-    if (el._countRaf) {
-      cancelAnimationFrame(el._countRaf);
-      el._countRaf = 0;
-    }
-    if (calm || from === to || ms <= 0) {
-      el.textContent = to;
-      return;
-    }
-    var t0 = performance.now();
-    (function tick(t) {
-      var p = Math.min(1, (t - t0) / ms);
-      var e = 1 - Math.pow(1 - p, 4);
-      el.textContent = Math.round(from + (to - from) * e);
-      if (p < 1) el._countRaf = requestAnimationFrame(tick);
-      else el._countRaf = 0;
-    })(t0);
-  }
-
   var toastTimer;
   function toast(msg) {
     toastEl.textContent = msg;
@@ -275,13 +175,12 @@ import { mountNeuralGraph } from "./graph.js";
   var cleanupHome = null;
   var finishOpening = null;
   var cancelSearch = null;
-  var roadWatch = null;
-  var graphCtrl = null;
+  var mapController = null;
 
   function endMap() {
-    if (graphCtrl) {
-      try { graphCtrl.destroy(); } catch {}
-      graphCtrl = null;
+    if (mapController) {
+      mapController.destroy();
+      mapController = null;
     }
   }
 
@@ -300,43 +199,11 @@ import { mountNeuralGraph } from "./graph.js";
     }
   }
 
-  var STORAGE_KEY = "houlaine_session_v2";
+  var STORAGE_KEY = "houlaine_session_v3";
   var storageCache = {
     liveJourneys: {},
-    liveOrder: [],
-    chatsByKey: {},
-    chatOrder: []
+    liveOrder: []
   };
-
-  function sanitizeStoredMessages(list) {
-    if (!Array.isArray(list)) return [];
-    var out = [];
-    list.slice(-24).forEach(function (m) {
-      if (!m || typeof m !== "object") return;
-      if (m.role !== "user" && m.role !== "assistant") return;
-      var text = typeof m.text === "string" ? m.text.trim() : "";
-      if (!text) return;
-      if (m.role === "user") {
-        out.push({ role: "user", text: text });
-      } else {
-        out.push({
-          role: "assistant",
-          text: text,
-          tracks: m.tracks && typeof m.tracks === "object" ? {
-            a: typeof m.tracks.a === "string" ? m.tracks.a : "",
-            b: typeof m.tracks.b === "string" ? m.tracks.b : "",
-            cross: typeof m.tracks.cross === "string" ? m.tracks.cross : ""
-          } : null,
-          inlineCitations: Array.isArray(m.inlineCitations) ? m.inlineCitations.slice(0, 24) : [],
-          capabilities: Array.isArray(m.capabilities) ? m.capabilities.filter(function (c) { return typeof c === "string" && c; }).slice(0, 6) : [],
-          sources: Array.isArray(m.sources) ? m.sources.slice(0, 8) : [],
-          followUps: Array.isArray(m.followUps) ? m.followUps.filter(function (q) { return typeof q === "string" && q; }).slice(0, 4) : [],
-          stopped: Boolean(m.stopped)
-        });
-      }
-    });
-    return out;
-  }
 
   function rememberLiveJourney(journey) {
     if (!journey || journey.prepared || !journey.id || !Array.isArray(journey.cards)) return;
@@ -347,23 +214,6 @@ import { mountNeuralGraph } from "./graph.js";
     while (storageCache.liveOrder.length > 3) {
       var oldest = storageCache.liveOrder.shift();
       delete storageCache.liveJourneys[oldest];
-    }
-  }
-
-  function rememberChatForKey(key, messages) {
-    if (!key) return;
-    var clean = sanitizeStoredMessages(messages);
-    if (!clean.length) {
-      delete storageCache.chatsByKey[key];
-      storageCache.chatOrder = storageCache.chatOrder.filter(function (k) { return k !== key; });
-      return;
-    }
-    storageCache.chatsByKey[key] = clean;
-    storageCache.chatOrder = storageCache.chatOrder.filter(function (k) { return k !== key; });
-    storageCache.chatOrder.push(key);
-    while (storageCache.chatOrder.length > 8) {
-      var oldest = storageCache.chatOrder.shift();
-      delete storageCache.chatsByKey[oldest];
     }
   }
 
@@ -383,34 +233,23 @@ import { mountNeuralGraph } from "./graph.js";
         clarify: state.outline.clarify || null
       } : null,
       liveJourneys: storageCache.liveJourneys,
-      liveOrder: storageCache.liveOrder,
-      chatsByKey: storageCache.chatsByKey,
-      chatOrder: storageCache.chatOrder
+      liveOrder: storageCache.liveOrder
     };
   }
 
   function persistSession() {
     if (D && !D.prepared && D.id) rememberLiveJourney(D);
-    if (state.chat.journeyKey) rememberChatForKey(state.chat.journeyKey, state.chat.messages);
     try {
       window.sessionStorage.setItem(STORAGE_KEY, JSON.stringify(buildPersistPayload()));
       return;
     } catch {}
-    // Quota fallback: progressively trim older snapshots and chats
+    // 存不下时只留眼前这张
     try {
-      var activeLiveId = (D && !D.prepared && D.id) ? String(D.id) : "";
-      storageCache.liveOrder = activeLiveId && storageCache.liveJourneys[activeLiveId] ? [activeLiveId] : [];
-      var trimmedLive = {};
-      if (activeLiveId && storageCache.liveJourneys[activeLiveId]) trimmedLive[activeLiveId] = storageCache.liveJourneys[activeLiveId];
-      storageCache.liveJourneys = trimmedLive;
-
-      var activeChatKey = state.chat.journeyKey || "";
-      storageCache.chatOrder = activeChatKey && storageCache.chatsByKey[activeChatKey] ? [activeChatKey] : [];
-      var trimmedChats = {};
-      if (activeChatKey && storageCache.chatsByKey[activeChatKey]) {
-        trimmedChats[activeChatKey] = storageCache.chatsByKey[activeChatKey].slice(-12);
-      }
-      storageCache.chatsByKey = trimmedChats;
+      var activeId = (D && !D.prepared && D.id) ? String(D.id) : "";
+      var active = storageCache.liveJourneys[activeId];
+      storageCache.liveOrder = active ? [activeId] : [];
+      storageCache.liveJourneys = {};
+      if (active) storageCache.liveJourneys[activeId] = active;
       window.sessionStorage.setItem(STORAGE_KEY, JSON.stringify(buildPersistPayload()));
     } catch {}
   }
@@ -436,12 +275,6 @@ import { mountNeuralGraph } from "./graph.js";
           }
         });
       }
-      if (parsed.chatsByKey && typeof parsed.chatsByKey === "object") {
-        var cOrder = Array.isArray(parsed.chatOrder) ? parsed.chatOrder : Object.keys(parsed.chatsByKey);
-        cOrder.forEach(function (key) {
-          rememberChatForKey(key, parsed.chatsByKey[key]);
-        });
-      }
     } catch {}
   }
 
@@ -449,11 +282,11 @@ import { mountNeuralGraph } from "./graph.js";
     var clean = String(rawHash || "").trim();
     if (!clean || clean === "#" || clean === "#/") return { screen: "home", explicit: clean === "#/" };
     if (clean === "#later" || clean === "#/later") return { screen: "later", explicit: true };
-    var liveMatch = /^#\/journey\/([a-z0-9-]+)\/(walk|map)$/i.exec(clean);
+    var liveMatch = /^#\/journey\/([a-z0-9-]+)\/map$/i.exec(clean);
     if (liveMatch) {
-      return { screen: liveMatch[2].toLowerCase(), journeyId: liveMatch[1], live: true, explicit: true };
+      return { screen: "map", journeyId: liveMatch[1], live: true, explicit: true };
     }
-    var presetMatch = /^#\/([a-z0-9-]+)\/(ask|walk|map)$/i.exec(clean);
+    var presetMatch = /^#\/([a-z0-9-]+)\/(ask|map)$/i.exec(clean);
     if (presetMatch) {
       return { screen: presetMatch[2].toLowerCase(), presetId: presetMatch[1], explicit: true };
     }
@@ -466,10 +299,10 @@ import { mountNeuralGraph } from "./graph.js";
     if (screen === "ask" && state.outline && state.outline.prepared && state.outline.id) {
       return "#/" + encodeURIComponent(state.outline.id) + "/ask";
     }
-    if ((screen === "walk" || screen === "map") && D && D.id) {
+    if (screen === "map" && D && D.id) {
       return D.prepared
-        ? "#/" + encodeURIComponent(D.id) + "/" + screen
-        : "#/journey/" + encodeURIComponent(D.id) + "/" + screen;
+        ? "#/" + encodeURIComponent(D.id) + "/map"
+        : "#/journey/" + encodeURIComponent(D.id) + "/map";
     }
     return null;
   }
@@ -500,8 +333,6 @@ import { mountNeuralGraph } from "./graph.js";
     function swap() {
       if (state.screen === "home" && screen !== "home") endHome();
       if (state.screen === "search" && screen !== "search") endSearch();
-      if (state.screen === "map" && screen !== "map") endMap();
-      if (screen !== "walk" && roadWatch) roadWatch.disconnect();
       state.screen = screen;
       syncRouteHash(screen, opts);
       render();
@@ -510,14 +341,16 @@ import { mountNeuralGraph } from "./graph.js";
       if (onReady) onReady();
     }
     if (activeTransition) activeTransition.skipTransition();
-    if (document.startViewTransition && !calm) activeTransition = document.startViewTransition(swap);
-    else swap();
+    if (document.startViewTransition && !calm) {
+      activeTransition = document.startViewTransition(swap);
+      // 页面在后台时浏览器会取消换屏动画，内容照样换好，不用报错
+      activeTransition.ready.catch(function () {});
+    } else swap();
   }
 
   function onMotionChange(e) {
     calm = e.matches;
     if (calm && finishOpening) finishOpening();
-    if (state.screen === "walk") stepRoad();
     document.querySelectorAll("img[data-kanshan]").forEach(function (img) {
       var name = img.dataset.kanshan;
       if (name === "wave") img.src = kanshan("wave");
@@ -528,13 +361,6 @@ import { mountNeuralGraph } from "./graph.js";
   }
   if (motionQuery.addEventListener) motionQuery.addEventListener("change", onMotionChange);
   else if (motionQuery.addListener) motionQuery.addListener(onMotionChange);
-
-  function clipExcerpt(text, max) {
-    var clean = String(text || "").replace(/\s+/g, " ").trim();
-    var charsArr = Array.from(clean);
-    if (charsArr.length <= max) return clean;
-    return charsArr.slice(0, Math.max(1, max - 1)).join("").trimEnd() + "…";
-  }
 
   var displayFontLoaded = false;
   function loadDisplayFontAsync() {
@@ -561,12 +387,12 @@ import { mountNeuralGraph } from "./graph.js";
 
   function renderSteps() {
     var hasJourney = Boolean(D && Array.isArray(D.cards) && D.cards.length);
-    var steps = state.screen === "later" && !state.contribution && !hasJourney ? STEPS.slice(4) : STEPS;
+    var steps = state.screen === "later" && !state.contribution && !hasJourney ? STEPS.slice(2) : STEPS;
     var order = steps.map(function (s) { return s[0]; });
-    var at = order.indexOf(state.screen);
+    var at = order.indexOf(state.screen === "search" ? "map" : state.screen);
     stepsEl.innerHTML = at < 0 ? "" : steps.map(function (s, i) {
       var cls = i === at ? "now" : i < at ? "done" : "";
-      var clickable = hasJourney && i !== at && (s[0] === "walk" || s[0] === "map" || s[0] === "later");
+      var clickable = hasJourney && i !== at && (s[0] === "map" || s[0] === "later");
       if (clickable) {
         return '<button type="button" class="step-btn ' + cls + '" data-step-go="' + s[0] + '">' + s[1] + "</button>";
       }
@@ -926,13 +752,13 @@ import { mountNeuralGraph } from "./graph.js";
       '<div id="clarifyArea">' + renderClarifySection() + "</div>" +
       '<div class="guide-line"><img data-kanshan="idle" src="' + kanshan("idle") + '" alt=""><h1 class="display">' + chars(q.ask) + "</h1></div>" +
       '<div class="options">' + opts + "</div>" +
-      '<p class="dots">' + dots + "<span>回答只用来把和你相似的人排在前面</span>" +
+      '<p class="dots">' + dots + (state.outline.prepared ? "" : "<span>回答用来帮看山挑更贴近你的人</span>") +
       (state.qIndex > 0 ? '<button type="button" class="link ask-prev" data-prev-question>上一题</button>' : "") +
       "</p>" +
       "</section>";
   }
 
-  /* ---------- 找人 ---------- */
+  /* ---------- 找人：核对通过的人一个个冒到地图上 ---------- */
   function nearbyButtonsHtml(excludeId) {
     var nearby = readyCrossroads(excludeId);
     if (!nearby.length) return "";
@@ -976,18 +802,14 @@ import { mountNeuralGraph } from "./graph.js";
   function search() {
     if (state.searchIssue) return searchIssuePanel(state.searchIssue);
     var isPrepared = Boolean(state.outline && state.outline.prepared);
-    return '<section class="search is-working" id="searchScreen">' +
-      '<img class="search-guide" id="searchGuide" data-kanshan="stroll" src="' + kanshan("stroll") + '" alt="">' +
-      '<h1 class="display">正在找走过这两条路的人</h1>' +
-      '<p class="counter is-waiting" id="counter" aria-hidden="true">0</p>' +
-      '<p class="counter-label" id="clabel" role="status">' + (isPrepared ? "正在整理这个路口的经历" : "正在知乎翻找经历") + "</p>" +
-      '<p class="counter-note" id="cnote"><span class="live-dot" id="searchLiveDot" aria-hidden="true"></span><span id="cnoteText">' +
-      (isPrepared ? "马上就好" : "正在准备检索词，很快就能看到结果") + "</span></p>" +
-      '<div class="pulse-dots" id="pulseDots" aria-hidden="true"><i></i><i></i><i></i></div>' +
-      '<div class="sieve" id="sieve" aria-hidden="true"></div>' +
-      '<div class="search-preview" id="searchPreview" hidden aria-live="polite">' +
-      '<p class="search-preview-head">已核对通过的过来人原话（抢先看）</p>' +
-      '<div class="search-preview-list" id="searchPreviewList"></div></div>' +
+    return '<section class="map is-finding" id="searchScreen">' +
+      '<div class="find-head"><img class="search-guide" id="searchGuide" data-kanshan="stroll" src="' + kanshan("stroll") + '" alt="">' +
+      '<h1 class="display">' + (isPrepared ? "正在打开这个路口" : "正在找走过这两条路的人") + "</h1></div>" +
+      (isPrepared ? "" :
+        '<p class="find-count" id="findCount" role="status"></p>' +
+        '<p class="find-note"><span class="live-dot" aria-hidden="true"></span><span id="findNote" aria-live="polite">正在准备检索词</span></p>' +
+        '<div class="map-stage"><div class="tree-stage" id="treeStage"></div>' +
+        '<div class="pop" id="pop" role="dialog" aria-labelledby="popTitle" tabindex="-1" hidden></div></div>') +
       '<button class="btn quiet" type="button" id="searchExit" data-go="home" hidden>先看准备好的路口</button>' +
       "</section>";
   }
@@ -1003,298 +825,106 @@ import { mountNeuralGraph } from "./graph.js";
     app.focus({ preventScroll: true });
   }
 
+  // 找人过程只说正在做什么，不报丢掉了多少
+  var PHASE_NOTES = {
+    searching: "正在知乎翻找经历",
+    read: "看山正在读这批摘要",
+    extracting: "看山正在读这批摘要",
+    first_person: "看山正在读这批摘要",
+    verifying: "正在逐条核对原话",
+    context: "正在逐条核对原话",
+    verified: "正在逐条核对原话",
+    refilling: "人还少，换几个关键词再找一遍",
+    synthesizing: "正在整理两条路上的岔口"
+  };
+
   function afterSearch() {
     if (state.searchIssue) return;
-    var screenEl = document.getElementById("searchScreen");
-    var guideImg = document.getElementById("searchGuide");
-    var counter = document.getElementById("counter");
-    var label = document.getElementById("clabel");
-    var noteText = document.getElementById("cnoteText");
-    var pulseDots = document.getElementById("pulseDots");
-    var sieve = document.getElementById("sieve");
-    var exit = document.getElementById("searchExit");
     var outline = state.outline;
     if (!outline) return go("home");
-
-    var LIVE_PHASES = ["searching", "read", "extracting", "first_person", "verifying", "refilling", "context", "verified", "synthesizing"];
-    var WORKING_SKIP_WHEN_READY = ["searching", "extracting", "verifying", "synthesizing"];
-    var queue = [];
-    var lastCount = 0;
-    var lastLabel = "";
-    var stream, timer, searchTimeout, pollTimer;
+    var note = document.getElementById("findNote");
+    var countEl = document.getElementById("findCount");
+    var guideImg = document.getElementById("searchGuide");
+    var exit = document.getElementById("searchExit");
+    var stage = document.getElementById("treeStage");
+    var pop = document.getElementById("pop");
+    var stream, searchTimeout, pollTimer, renderer = null;
     var active = true;
-    var lastPhase = "";
     var finished = false;
+    var lastPhase = "";
+    var found = [];
+    var model = { cards: new Map(), pins: new Map(), pinOf: new Map(), switches: [], concerns: [], paths: outline.paths };
+    var openedCard = null;
 
     cancelSearch = function () {
       active = false;
       if (stream) stream.close();
-      clearTimeout(timer);
       clearTimeout(searchTimeout);
       clearTimeout(pollTimer);
-      if (counter && counter._countRaf) {
-        cancelAnimationFrame(counter._countRaf);
-        counter._countRaf = 0;
-      }
+      if (renderer) renderer.destroy();
+      renderer = null;
     };
 
-    function setSearchGuide(name) {
-      if (!guideImg || guideImg.dataset.kanshan === name) return;
-      guideImg.dataset.kanshan = name;
-      guideImg.src = kanshan(name);
-    }
-
-    function phaseText(event) {
-      switch (event.phase) {
-        case "searching": {
-          var done = Math.max(0, Number(event.done) || 0);
-          var total = Math.max(0, Number(event.total) || 0);
-          var found = Math.max(0, Number(event.count) || 0);
-          if (found > 0) {
-            return ["条相关的知乎摘要", total
-              ? "正在知乎翻找经历（已完成 " + done + "/" + total + " 组检索，已读到 " + found + " 条摘要）"
-              : "正在知乎翻找经历（已读到 " + found + " 条摘要）"];
-          }
-          return ["正在知乎翻找经历", total
-            ? (done > 0
-              ? "已完成 " + done + "/" + total + " 组检索，继续翻找其他角度…"
-              : "共 " + total + " 组检索词，正在知乎翻找真实经历…")
-            : "看山正在翻知乎上的回答…"];
-        }
-        case "read":
-          return ["条相关的知乎摘要", outline.prepared
-            ? "这些摘要来自这个路口之前的真实搜索"
-            : "已读完这批摘要，准备挑出亲身经历"];
-        case "extracting":
-          return ["条摘要正在逐条筛选", "看山正在通读这些摘要，挑出亲身走过这两条路的经历…"];
-        case "first_person":
-          return ["段第一人称的亲身经历", outline.prepared
-            ? (event.skipped ? "其余 " + event.skipped + " 条摘要没有纳入这条路线" : "这些片段讲的是作者自己的经历")
-            : (event.excluded ? event.excluded + " 条观点、建议等没有当作亲身经历" : "先找出写了自己经历的片段")];
-        case "verifying":
-          return ["段经历正在逐条核对", "看山正在核对原话、路线和发生的时间段…"];
-        case "context":
-          return ["段说得清前因后果", event.dropped
-            ? event.dropped + " 段没能判定路线或发生的阶段"
-            : "把经历放回当时走的路和对应的时间段"];
-        case "verified": {
-          var keptCount = Math.max(0, Number(event.count) || 0);
-          var droppedCount = Math.max(0, Number(event.dropped) || 0);
-          var trimmedCount = Math.max(0, Number(event.trimmed) || 0);
-          if (trimmedCount > 0) {
-            return ["段通过核对的经历", "从 " + (keptCount + trimmedCount) + " 段核对通过的经历里挑出最贴近你的 " + keptCount + " 段" +
-              (droppedCount ? "，另有 " + droppedCount + " 段原话没对上，没有留下" : "")];
-          }
-          return ["段通过核对的经历", droppedCount
-            ? droppedCount + " 段原话没能和知乎返回的文本对上，没有留下"
-            : "保留能在知乎返回的文本里逐字找到的原话"];
-        }
-        case "refilling":
-          return ["段通过核对的经历", "经历还偏少，看山正在换几个关键词多找几位过来人…"];
-        case "synthesizing":
-          return ["段经历已核对完成", "看山正在按时间整理旁白和岔路口地图…"];
-        default:
-          return ["", ""];
-      }
-    }
-
-    function createDot(index) {
-      var dot = document.createElement("i");
-      dot.style.setProperty("--wave", (450 + (index % 12) * 85) + "ms");
-      sieve.appendChild(dot);
-      if (calm) dot.classList.add("on");
-      else requestAnimationFrame(function () { dot.classList.add("on"); });
-      return dot;
-    }
-
-    function updateDots(event) {
-      var target = Math.min(Math.max(0, Number(event.count) || 0), 80);
-      var dots = Array.from(sieve.querySelectorAll("i:not(.gone):not(.bad)"));
-      var isScanning = ["searching", "read", "extracting", "verifying", "refilling", "synthesizing"].includes(event.phase) && target > 0;
-      sieve.classList.toggle("scanning", isScanning);
-
-      if (event.phase === "searching") {
-        while (dots.length < target) dots.push(createDot(dots.length));
-        return;
-      }
-
-      if (event.phase === "synthesizing") {
-        while (dots.length < target) dots.push(createDot(dots.length));
-        return;
-      }
-
-      if (event.phase === "refilling") {
-        while (dots.length < target) dots.push(createDot(dots.length));
-        dots.slice(target).forEach(function (dot) {
-          dot.classList.add("gone");
-        });
-        return;
-      }
-
-      if (event.phase !== "verified") {
-        dots.forEach(function (dot) { dot.classList.remove("keep-a", "keep-b"); });
-      }
-      while (dots.length < target) dots.push(createDot(dots.length));
-      var excessDots = dots.slice(target);
-      var badCount = (event.phase === "verified" && !calm)
-        ? Math.min(excessDots.length, Math.max(0, Number(event.dropped) || 0))
-        : 0;
-      excessDots.forEach(function (dot, index) {
-        if (index < badCount) {
-          dot.classList.add("bad");
-          setTimeout(function () { if (active) dot.classList.add("gone"); }, 480);
-        } else {
-          dot.classList.add("gone");
-        }
+    if (outline.prepared) {
+      api("/api/journeys/" + encodeURIComponent(outline.id)).then(function (preset) {
+        if (active) showJourney(preset);
+      }, function (error) {
+        if (active) showSearchIssue(error);
       });
-      if (event.phase === "verified") {
-        dots.slice(0, target).forEach(function (dot, index) {
-          dot.classList.remove("keep-a", "keep-b");
-          dot.classList.add(index < (event.a || 0) ? "keep-a" : "keep-b");
-        });
-      }
+      return;
     }
 
-    function beatDelay(event) {
-      if (outline.prepared) return calm ? 160 : 550;
-      switch (event.phase) {
-        case "searching":
-        case "extracting":
-        case "verifying":
-        case "refilling":
-        case "synthesizing":
-          return 0;
-        case "read":
-          return calm ? 120 : 420;
-        case "first_person":
-          return calm ? 150 : 760;
-        case "context":
-          return calm ? 150 : 680;
-        case "verified":
-          return calm ? 220 : 1080;
-        default:
-          return 0;
+    renderer = createRenderer(stage, {
+      getModel: function () { return model; },
+      getLayout: function () { return layoutFinding(found, outline.paths, { width: Math.max(300, stage.clientWidth) }); },
+      calm: function () { return calm; },
+      onActivate: function (node) {
+        openedCard = node.cardId;
+        paintFound(false);
+        pop.focus({ preventScroll: true });
       }
+    });
+    renderer.update();
+
+    function paintFound(contextOpen) {
+      pop.className = "pop pop-person pop-found";
+      pop.innerHTML = personHtml(model, openedCard, { now: NOW, contextOpen: contextOpen });
+      pop.hidden = false;
     }
 
-    function play() {
-      if (!active || timer || !queue.length) return;
-      var hasResultQueued = !outline.prepared && queue.some(function (item) { return Boolean(item.result); });
-      var event = queue.shift();
-      while (hasResultQueued && !event.result && WORKING_SKIP_WHEN_READY.includes(event.phase) && queue.length) {
-        event = queue.shift();
+    pop.addEventListener("click", function (e) {
+      var button = e.target.closest("button");
+      if (!button) return;
+      if ("popClose" in button.dataset) {
+        pop.hidden = true;
+        renderer.element("person:" + openedCard).focus({ preventScroll: true });
+      } else if ("popContext" in button.dataset) {
+        paintFound(!pop.querySelector(".pc-context"));
+        pop.querySelector("[data-pop-context]").focus({ preventScroll: true });
       }
-      if (event.result) {
-        if (screenEl) screenEl.classList.remove("is-working");
-        sieve.classList.remove("scanning");
-        if (!Array.isArray(event.result.cards) || !event.result.cards.length) {
-          return showSearchIssue({ code: "EMPTY_RESULT", message: "" });
-        }
-        return showJourney(event.result);
-      }
-      lastPhase = event.phase;
-      var rawCount = event.count === undefined || event.count === null ? NaN : Number(event.count);
-      var words = phaseText(event);
-      var nextCount;
-      var nextLabel;
-      var nextNote = words[1];
+    });
 
-      if (event.phase === "refilling") {
-        if (Number.isFinite(rawCount) && rawCount > 0) {
-          nextCount = rawCount;
-          nextLabel = words[0];
-        } else {
-          nextCount = lastCount;
-          nextLabel = lastLabel || "看山正在换几个关键词多找几位过来人";
-        }
-      } else {
-        nextCount = Number.isFinite(rawCount) && rawCount >= 0 ? rawCount : lastCount;
-        nextLabel = words[0];
-      }
-
-      if (["extracting", "first_person", "verifying", "context", "verified", "synthesizing"].includes(event.phase)) {
-        setSearchGuide("laptop");
-      } else {
-        setSearchGuide("stroll");
-      }
-
-      if (counter) counter.classList.toggle("is-waiting", nextCount === 0);
-      if (pulseDots) pulseDots.hidden = nextCount > 0;
-
-      label.textContent = nextLabel;
-      label.setAttribute(
-        "aria-label",
-        event.phase === "searching" && nextCount === 0
-          ? nextLabel + "，" + nextNote
-          : event.phase === "refilling"
-            ? ((Number.isFinite(rawCount) && rawCount > 0) || lastLabel
-              ? nextCount + " " + nextLabel + "，" + nextNote
-              : nextNote)
-            : nextCount + " " + nextLabel
-      );
-      if (noteText) noteText.textContent = nextNote;
-
-      var displayed = counter ? parseInt(counter.textContent, 10) : lastCount;
-      var fromCount = Number.isFinite(displayed) ? displayed : lastCount;
-      if (nextCount !== lastCount) {
-        countTo(counter, fromCount, nextCount, event.phase === "searching" ? 320 : 720);
-      } else if (counter) {
-        counter.textContent = nextCount;
-      }
-      lastCount = nextCount;
-      if (event.phase !== "refilling" || (Number.isFinite(rawCount) && rawCount > 0)) {
-        lastLabel = nextLabel;
-      }
-      updateDots(Object.assign({}, event, { count: nextCount }));
-
-      var waitMs = beatDelay(event);
-      if (waitMs > 0) {
-        timer = setTimeout(function () {
-          timer = null;
-          play();
-        }, waitMs);
-      } else if (queue.length) {
-        play();
-      }
+    // 核对通过一个，就在它那条路上冒出一个
+    function addFound(card) {
+      if (!card || !card.id || !card.text || (card.path !== "a" && card.path !== "b") || model.cards.has(card.id)) return;
+      model.cards.set(card.id, card);
+      found.push(card);
+      renderer.update();
+      countEl.textContent = "已经冒出来 " + found.length + " 位过来人";
     }
 
-    function enqueue(event) {
-      if (!active) return;
-      if (!outline.prepared && event.phase === "searching") {
-        var idx = queue.findIndex(function (item) { return item.phase === "searching"; });
-        if (idx >= 0) {
-          queue[idx] = event;
-          play();
-          return;
-        }
+    function finish(result) {
+      if (!result || !Array.isArray(result.cards) || !result.cards.length) {
+        return showSearchIssue({ code: "EMPTY_RESULT", message: "" });
       }
-      queue.push(event);
-      play();
+      showJourney(result);
     }
 
     async function start() {
       try {
-        if (outline.prepared) {
-          var preset = await api("/api/journeys/" + encodeURIComponent(outline.id));
-          if (!active) return;
-          var funnel = preset.funnel || { read: preset.cards.length, first_person: preset.cards.length, dropped_no_story: 0, dropped_mismatch: 0, kept: preset.cards.length };
-          enqueue({ phase: "read", count: funnel.read });
-          enqueue({ phase: "first_person", count: funnel.first_person, skipped: Math.max(0, funnel.read - funnel.first_person) });
-          enqueue({ phase: "context", count: Math.max(0, funnel.first_person - funnel.dropped_no_story), dropped: funnel.dropped_no_story });
-          enqueue({
-            phase: "verified",
-            count: funnel.kept,
-            dropped: funnel.dropped_mismatch,
-            trimmed: funnel.trimmed || 0,
-            a: preset.cards.filter(function (card) { return card.path === "a"; }).length
-          });
-          enqueue({ result: preset });
-          return;
-        }
-
         searchTimeout = setTimeout(function () {
           if (!active) return;
-          if (!lastPhase && noteText) noteText.textContent = "还在寻找，可以先回去看看准备好的路口。";
+          if (!lastPhase) note.textContent = "还在寻找，可以先回去看看准备好的路口。";
           exit.hidden = false;
         }, 30000);
 
@@ -1325,37 +955,21 @@ import { mountNeuralGraph } from "./graph.js";
               if (result && result.state === "failed") {
                 showSearchIssue(result.error || { code: "MODEL_ERROR", message: "看山这次没能整理完，可以再试一次。" });
               } else {
-                enqueue({ result: result });
+                finish(result);
               }
             } catch (error) {
               if (active) showSearchIssue(error);
             }
-          } else if (event.phase === "card" && event.card && event.card.text) {
-            var pWrap = document.getElementById("searchPreview");
-            var pList = document.getElementById("searchPreviewList");
-            if (pWrap && pList) {
-              var cid = String(event.card.id || pList.children.length);
-              if (!pList.querySelector('[data-preview-id="' + cid.replace(/"/g, "") + '"]') && pList.children.length < 6) {
-                pWrap.hidden = false;
-                var pPath = event.card.path === "b" ? "b" : "a";
-                var pName = (outline.paths && outline.paths[pPath] && outline.paths[pPath].name) || (pPath === "a" ? "路线一" : "路线二");
-                var stIdx = Number.isInteger(event.card.stage) ? event.card.stage : 4;
-                var stLbl = STAGE_TITLES[stIdx] || "";
-                var cardEl = document.createElement("article");
-                cardEl.className = "preview-card path-" + pPath;
-                cardEl.dataset.previewId = cid;
-                cardEl.innerHTML =
-                  '<div class="preview-card-head">' +
-                  '<span class="preview-path path-' + pPath + '">' + esc(pName) + "</span>" +
-                  "<b>" + esc(event.card.author || "知乎用户") + "</b>" +
-                  (stLbl ? '<span class="preview-stage">' + esc(stLbl) + "</span>" : "") +
-                  '<span class="checked">原话已核对</span></div>' +
-                  "<p>" + esc(clipExcerpt(event.card.text, 84)) + "</p>";
-                pList.appendChild(cardEl);
-              }
+          } else if (event.phase === "card") {
+            addFound(event.card);
+          } else if (PHASE_NOTES[event.phase]) {
+            lastPhase = event.phase;
+            note.textContent = PHASE_NOTES[event.phase];
+            var pose = event.phase === "searching" || event.phase === "refilling" ? "stroll" : "laptop";
+            if (guideImg.dataset.kanshan !== pose) {
+              guideImg.dataset.kanshan = pose;
+              guideImg.src = kanshan(pose);
             }
-          } else if (LIVE_PHASES.includes(event.phase) || event.count !== undefined) {
-            enqueue(event);
           }
         };
         var pollAttempts = 0;
@@ -1376,7 +990,7 @@ import { mountNeuralGraph } from "./graph.js";
             if (fallback && Array.isArray(fallback.cards)) {
               finished = true;
               clearTimeout(searchTimeout);
-              enqueue({ result: fallback });
+              finish(fallback);
               return;
             }
             if (fallback && fallback.state === "failed") {
@@ -1386,7 +1000,7 @@ import { mountNeuralGraph } from "./graph.js";
               return;
             }
             if (fallback && fallback.state === "running") {
-              if (noteText && !lastPhase) noteText.textContent = "连接抖了一下，正在继续等看山整理完…";
+              if (!lastPhase) note.textContent = "连接抖了一下，正在继续等看山整理完…";
               pollTimer = setTimeout(pollJourneyResult, 1500);
               return;
             }
@@ -1424,1509 +1038,115 @@ import { mountNeuralGraph } from "./graph.js";
     start();
   }
 
-  /* ---------- 走一遍 ---------- */
-  function findCounterCard(card) {
-    if (!card || !D || !Array.isArray(D.cards)) return null;
-    if (card.counterExampleId) {
-      var direct = D.cards.find(function (x) { return x.id === card.counterExampleId && x.id !== card.id; });
-      if (direct) return direct;
-    }
-    var srcTags = Array.isArray(card.tags) ? card.tags : [];
-    var best = null;
-    var bestScore = -1;
-    D.cards.forEach(function (other) {
-      if (!other || other.id === card.id) return;
-      if (other.path === card.path && other.outcome && card.outcome && other.outcome === card.outcome) return;
-      var otherTags = Array.isArray(other.tags) ? other.tags : [];
-      var common = otherTags.filter(function (t) { return srcTags.includes(t); }).length;
-      var score = common * 2 + (other.path !== card.path ? 1.5 : 0) + (other.outcome !== card.outcome ? 1 : 0);
-      if (score > bestScore) { bestScore = score; best = other; }
-    });
-    return best;
+  /* ---------- 岔路口地图 ---------- */
+  function viewFor(id) {
+    if (!state.views[id]) state.views[id] = newView();
+    return state.views[id];
   }
 
-  function voice(c, tierSimilar) {
-    var cardTags = Array.isArray(c.tags) ? c.tags : [];
-    var like = cardTags.filter(function (t) { return state.tags.indexOf(t) >= 0; });
-    var age = c.year ? NOW - c.year : 0;
-    var safeUrl = safeZhihuUrl(c.url);
-    var article = isArticleUrl(safeUrl);
-    var author = c.author || "知乎用户";
-    var initial = Array.from(author)[0] || "知";
-    var useStamp = like.length > 0 && (!tierSimilar || like.length >= 2);
-    var useLightMatch = like.length === 1 && tierSimilar;
-    var hasCtx = Boolean((c.contextBefore && String(c.contextBefore).trim()) || (c.contextAfter && String(c.contextAfter).trim()));
-    var ctxOpen = Boolean(state.expandedCards[c.id]);
-    var counterId = state.walkCounterFor[c.id] || "";
-    var counterCard = counterId && D && Array.isArray(D.cards) ? D.cards.find(function (x) { return x.id === counterId; }) : null;
-
-    var transHtml = "";
-    var tr = c.transition;
-    if (tr && (tr.from === "a" || tr.from === "b") && (tr.to === "a" || tr.to === "b") &&
-      tr.from !== tr.to && D && D.paths && D.paths[tr.from] && D.paths[tr.to]) {
-      transHtml = '<span class="voice-trans">中途换了路：' +
-        esc(D.paths[tr.from].name) + " → " + esc(D.paths[tr.to].name) + "</span>";
-    }
-
-    var askPrompt = "「" + author + "」提到「" + clipExcerpt(c.text, 28) + "」，结合更多经历怎么看这种情况？";
-    var counterPanelHtml = "";
-    if (counterCard) {
-      var cUrl = safeZhihuUrl(counterCard.url);
-      var cPathName = (D && D.paths && D.paths[counterCard.path] && D.paths[counterCard.path].name) || "";
-      var commonTags = cardTags.filter(function (t) { return Array.isArray(counterCard.tags) && counterCard.tags.includes(t); });
-      counterPanelHtml = '<div class="walk-counter" role="region" aria-label="反例对照">' +
-        '<div class="walk-counter-head">' +
-        '<b>反例对照</b>' +
-        '<span class="walk-counter-badge path-' + esc(counterCard.path) + '">' + esc(cPathName) + "</span>" +
-        '<span>' + esc(counterCard.author || "知乎用户") + "</span>" +
-        (commonTags.length ? '<span class="walk-counter-shared">共同关注：' + esc(commonTags.join("、")) + "</span>" : "") +
-        '<button type="button" class="link" data-walk-counter="' + esc(c.id) + '">收起</button></div>' +
-        '<p class="walk-counter-text">' + esc(counterCard.text) + "</p>" +
-        '<div class="walk-counter-foot"><span class="checked">原话已核对</span>' +
-        (cUrl ? '<a class="link" href="' + esc(cUrl) + '" target="_blank" rel="noopener noreferrer">看原回答</a>' : "") +
-        "</div></div>";
-    }
-
-    return '<article class="voice" id="card-' + esc(c.id) + '" tabindex="-1" data-stop>' +
-      (useStamp ? '<span class="stamp">和你相似：' + esc(like.join("、")) + "</span>" : "") +
-      (useLightMatch ? '<p class="similar-light">与你同样在意：' + esc(like[0]) + "</p>" : "") +
-      '<div class="who"><span class="avatar" aria-hidden="true">' + esc(initial) + "</span>" +
-      "<div><b>" + esc(author) + "</b>" + (c.role ? "<span>" + esc(c.role) + "</span>" : "") + "</div></div>" +
-      (ctxOpen && c.contextBefore ? '<p class="voice-ctx">上文：' + esc(c.contextBefore) + "</p>" : "") +
-      "<blockquote>" + esc(c.text) + "</blockquote>" +
-      (ctxOpen && c.contextAfter ? '<p class="voice-ctx">下文：' + esc(c.contextAfter) + "</p>" : "") +
-      '<div class="voice-foot">' +
-      (typeof c.votes === "number" ? '<span><span class="n" data-count="' + c.votes + '">' + c.votes + "</span> 赞同</span>" : "") +
-      (c.year ? '<span class="' + (age >= 5 ? "old" : "") + '">更新于 ' + esc(c.year) + " 年" + (age >= 5 ? "，情况可能变了" : "") + "</span>" : "") +
-      transHtml +
-      '<span class="checked" title="与知乎开放平台返回的文本逐字核对">' + (c.isUserPin ? "你的新路标 · 待发回知乎" : "原话已核对") + "</span>" +
-      (hasCtx ? '<button type="button" class="link" data-toggle-ctx="' + esc(c.id) + '">' + (ctxOpen ? "收起上下文" : "展开上下文") + "</button>" : "") +
-      '<button type="button" class="link" data-walk-counter="' + esc(c.id) + '">' + (counterCard ? "收起反例" : "找个反例") + "</button>" +
-      (safeUrl ? '<a class="link" href="' + esc(safeUrl) + '" target="_blank" rel="noopener noreferrer">' +
-        (article ? "看原文章" : "看原回答") + "</a>" : "") +
-      '<button type="button" class="link" data-ask-about="' + esc(askPrompt) + '">就这段问看山</button>' +
-      "</div>" + counterPanelHtml + "</article>";
-  }
-
-  function isSimilarCard(card) {
-    if (!card || !Array.isArray(card.tags) || !state.tags.length) return false;
-    return card.tags.some(function (tag) { return state.tags.includes(tag); });
-  }
-
-  function lane(path, stageId, counts, firstStageId, visibleCards, isFiltered, tierSimilar) {
-    function similarity(card) {
-      var cardTags = Array.isArray(card.tags) ? card.tags : [];
-      return cardTags.filter(function (tag) { return state.tags.includes(tag); }).length;
-    }
-    var isUndated = stageId === 4;
-    var emptyRoute = counts[path] === 0;
-    if (emptyRoute) {
-      if (isFiltered || isUndated || stageId !== firstStageId) return '<div class="lane ' + path + '"></div>';
-      return '<div class="lane ' + path + '">' +
-        '<div class="gap-card lane-empty" data-stop="gap">' +
-        "<h3>这一条路，暂时还没有找到合适的亲身经历</h3>" +
-        "<p>这条路目前整条都是空白。如果你走过这条路，欢迎回来补上一句后来。</p>" +
-        '<button type="button" class="btn quiet" data-contribute="' + path + '">我走过，我来说</button>' +
-        "</div></div>";
-    }
-    var cards = visibleCards.filter(function (c) { return c.path === path && c.stage === stageId; })
-      .sort(function (a, b) { return similarity(b) - similarity(a) || (b.votes ?? 0) - (a.votes ?? 0); });
-    var gap = (isFiltered || isUndated) ? null : (D.gaps || []).find(function (g) { return g.path === path && g.stage === stageId; });
-    return '<div class="lane ' + path + '">' + cards.map(function (c) { return voice(c, tierSimilar); }).join("") +
-      (gap ? '<div class="gap-card" data-stop="gap"><h3>这一段还没有找到讲述</h3>' +
-        '<button type="button" class="btn quiet" data-contribute="' + path + '">我走过，我来说</button></div>' : "") + "</div>";
-  }
-
-  function walkBanner(counts) {
+  function sparseNoteHtml() {
     var coverage = D.coverage || {};
-    var singlePath = coverage.singlePath || (counts.a > 0 && counts.b === 0 ? "a" : counts.b > 0 && counts.a === 0 ? "b" : null);
-    var sparse = Boolean(coverage.sparse) || (!singlePath && Math.min(counts.a, counts.b) < 2);
-    if (!singlePath && !sparse) return "";
-
-    var nearby = readyCrossroads(D.prepared ? D.id : "");
-    var nearbyBtns = nearby.length
-      ? '<div class="choice-row">' + nearby.map(function (c) {
-        return '<button type="button" class="btn quiet" data-cross="' + esc(c.id) + '">' + esc(c.title) + "</button>";
-      }).join("") + "</div>"
-      : "";
-
-    var message = singlePath
-      ? "目前只找到「" + D.paths[singlePath].name + "」的亲身经历，「" + D.paths[singlePath === "a" ? "b" : "a"].name + "」整条路暂时还是空白。"
-      : "这个路口，知乎上写下经历的人还很少。可以先看看已找到的讲述，也可以去看看相近的路口。";
-
-    return '<div class="sparse-banner" role="status"><p>' + esc(message) +
-      ' <button class="link" type="button" data-go="home">看看其他路口</button></p>' + nearbyBtns + "</div>";
-  }
-
-  function walk() {
-    if (!D || !Array.isArray(D.cards)) {
-      return '<section class="search"><p class="notice" role="status">正在加载这个路口的经历…</p></section>';
-    }
-    var totalCards = D.cards.length;
-    var similarCards = D.cards.filter(isSimilarCard);
-    var similarCount = similarCards.length;
-    var singleHitCount = 0;
-    var highHitCount = 0;
-    if (state.tags.length > 0) {
-      D.cards.forEach(function (c) {
-        var hits = (Array.isArray(c.tags) ? c.tags : []).filter(function (t) { return state.tags.includes(t); }).length;
-        if (hits === 1) singleHitCount++;
-        else if (hits >= 2) highHitCount++;
-      });
-    }
-    var tierSimilar = highHitCount > 0 && (singleHitCount / Math.max(1, totalCards)) > 0.5;
-    var canFilterSimilar = similarCount > 0 && similarCount < totalCards;
-    if (!canFilterSimilar && state.walkFilter === "similar") {
-      state.walkFilter = "all";
-    }
-    var isFiltered = state.walkFilter === "similar" && canFilterSimilar;
-    var visibleCards = isFiltered ? similarCards : D.cards;
-
-    var allCounts = {
-      a: D.cards.filter(function (c) { return c.path === "a"; }).length,
-      b: D.cards.filter(function (c) { return c.path === "b"; }).length
-    };
-    var counts = {
-      a: visibleCards.filter(function (c) { return c.path === "a"; }).length,
-      b: visibleCards.filter(function (c) { return c.path === "b"; }).length
-    };
-    if (isFiltered && counts[state.pathShown] === 0) {
-      var otherPath = state.pathShown === "a" ? "b" : "a";
-      if (counts[otherPath] > 0) state.pathShown = otherPath;
-    }
-
-    var stageList = Array.isArray(D.stages) ? D.stages.slice() : [];
-    var hasUndatedCards = visibleCards.some(function (c) { return c.stage === 4; });
-    if (hasUndatedCards && !stageList.some(function (s) { return s.id === 4; })) {
-      stageList.push({ id: 4, name: "没提具体年份的讲述", narration: "", from: [] });
-    }
-    var firstStageId = stageList.length ? stageList[0].id : 0;
-    var activeAnchorStages = [];
-
-    var stages = stageList.map(function (s) {
-      var isUndated = s.id === 4;
-      var hasA = visibleCards.some(function (c) { return c.path === "a" && c.stage === s.id; });
-      var hasB = visibleCards.some(function (c) { return c.path === "b" && c.stage === s.id; });
-      if (isFiltered && !hasA && !hasB) return "";
-      if (isUndated && !hasA && !hasB) return "";
-      if (hasA || hasB) activeAnchorStages.push(s);
-      var onlyAttr = "";
-      if (isUndated || isFiltered) {
-        onlyAttr = hasA && !hasB ? ' data-only="a"' : !hasA && hasB ? ' data-only="b"' : "";
-      }
-      return '<section class="stage' + (isUndated ? " stage-undated" : "") + '" id="stage-' + s.id + '"' + onlyAttr + ">" +
-        '<div class="milestone" data-reach><h2>' + esc(s.name || (isUndated ? "没提具体年份的讲述" : "")) + "</h2></div>" +
-        (isUndated ? '<p class="stage-note">这些过来人分享了真实的亲身经历，但原文里没有写具体是第几年</p>' : "") +
-        (s.narration && !isFiltered ? '<div class="narration" data-reach><p class="bubble">' + esc(s.narration) +
-          "<small>看山的旁白，由 AI 写成</small></p></div>" : "") +
-        '<div class="lanes" data-show="' + state.pathShown + '">' +
-        lane("a", s.id, counts, firstStageId, visibleCards, isFiltered, tierSimilar) +
-        lane("b", s.id, counts, firstStageId, visibleCards, isFiltered, tierSimilar) +
-        "</div></section>";
-    }).join("");
-
-    var showAssist = totalCards >= 8 || similarCount > 0;
-    var assistHtml = "";
-    if (showAssist && (canFilterSimilar || activeAnchorStages.length > 1)) {
-      var filterHtml = canFilterSimilar
-        ? '<div class="walk-filter" role="group" aria-label="筛选经历">' +
-          '<button type="button" class="walk-filter-btn' + (!isFiltered ? " active" : "") +
-          '" data-walk-filter="all" aria-pressed="' + (!isFiltered) + '">全部经历 (' + totalCards + ")</button>" +
-          '<button type="button" class="walk-filter-btn' + (isFiltered ? " active" : "") +
-          '" data-walk-filter="similar" aria-pressed="' + isFiltered + '">只看和我相似 (' + similarCount + ")</button>" +
-          "</div>"
-        : "";
-      var anchorsHtml = activeAnchorStages.length
-        ? '<nav class="walk-anchors" aria-label="按阶段跳转">' +
-          activeAnchorStages.map(function (s, idx) {
-            var label = s.id === 4 ? "没提具体年份" : (s.name || "");
-            return (idx ? '<span class="walk-sep" aria-hidden="true">·</span>' : "") +
-              '<button type="button" class="walk-anchor" data-jump-stage="' + s.id + '">' + esc(label) + "</button>";
-          }).join("") + "</nav>"
-        : "";
-      assistHtml = '<div class="walk-assist">' + filterHtml + anchorsHtml + "</div>" +
-        (isFiltered
-          ? '<p class="walk-filter-note" role="status">当前只看和你相似的 ' + similarCount +
-            ' 段经历<button type="button" class="link" data-walk-filter="all">显示全部</button></p>'
-          : "");
-    }
-
-    var trailheads = ["a", "b"].map(function (path) {
-      return '<div class="trailhead"><i class="blaze ' + path + '"></i><span>' + esc(D.paths[path].name) +
-        "</span><small>" + counts[path] + " 段经历</small></div>";
-    }).join("");
-    var tabs = ["a", "b"].map(function (path) {
-      return '<button type="button" data-path="' + path + '" title="' + esc(D.paths[path].name) + '" aria-pressed="' + (state.pathShown === path) +
-        '"><i class="blaze ' + path + '"></i><span class="tab-name">' + esc(D.paths[path].name) +
-        '</span><small class="tab-count">' + counts[path] + " 段</small></button>";
-    }).join("");
-    var otherSide = state.pathShown === "a" ? "b" : "a";
-    var mobileSwitchHtml = counts[otherSide] > 0
-      ? '<button type="button" class="btn quiet mobile-switch-path" data-path="' + otherSide + '">换看「' +
-        esc(D.paths[otherSide].name) + "」（" + counts[otherSide] + " 段）</button>"
-      : "";
-    return '<div class="walk-head"><h1 class="display">' + chars(D.title) + "</h1>" +
-      (state.tags.length ? '<p class="you">和你相似的排在前面 ' + state.tags.map(function (t) { return "<b>" + esc(t) + "</b>"; }).join("") + "</p>" : "") +
-      walkBanner(allCounts) +
-      assistHtml +
-      "</div>" +
-      '<div class="trailheads" id="trailheads" data-side="' + state.pathShown + '">' + trailheads + "</div>" +
-      '<div class="path-tabs" role="group" aria-label="选择要看的路">' + tabs + "</div>" +
-      '<div class="journey" id="journey" data-show="' + state.pathShown + '">' +
-      '<svg class="roads" id="roads" aria-hidden="true"></svg>' +
-      '<div class="trunk"><p><span class="trunk-desktop">往下滚，跟着看山走。路在这里分成两条</span>' +
-      '<span class="trunk-mobile">往下滚，跟着看山走完这条路 · 点上方切换另一条</span></p></div>' +
-      stages +
-      '<div class="walker" id="walker" aria-hidden="true"><img data-kanshan="stroll" src="' + kanshan("stroll") + '" alt=""></div>' +
-      "</div>" +
-      '<div class="onward">' + mobileSwitchHtml +
-      '<button type="button" class="btn" data-onward>走到头了，看岔路口地图</button></div>';
-  }
-
-  var road = null;
-  function buildRoads() {
-    var j = document.getElementById("journey");
-    if (!j) return;
-    var art = document.getElementById("roads");
-    var jr = j.getBoundingClientRect();
-    var W = jr.width, H = jr.height, small = W < 700, T = small ? 120 : 164, forkY = small ? 36 : 48, A = small ? 6 : 20;
-    art.innerHTML = "";
-    var prev = road;
-    road = { j: j, H: H, lines: {}, side: prev ? prev.side : state.pathShown, reached: prev ? prev.reached : 0 };
-    if (small) road.side = state.pathShown;
-
-    ["a", "b"].forEach(function (p) {
-      var first = j.querySelector(".lane." + p);
-      if (!first || first.offsetParent === null) return;
-      var cx = first.getBoundingClientRect().left - jr.left + (small ? 26 : 44);
-      var ph = p === "a" ? 0 : Math.PI;
-      function f(y) {
-        if (y <= forkY) return W / 2;
-        var sway = A * Math.sin((y - T) / 150 + ph);
-        if (y >= T) return cx + sway;
-        var t = (y - forkY) / (T - forkY), s = t * t * (3 - 2 * t);
-        return W / 2 + (cx - W / 2) * s + sway * s;
-      }
-      var d = "", len = [0], px = f(0), py = 0, total = 0;
-      for (var y = 0; y <= H; y += 6) {
-        var x = f(y);
-        d += (y ? "L" : "M") + x.toFixed(1) + " " + y;
-        if (y) { total += Math.hypot(x - px, y - py); len.push(total); }
-        px = x; py = y;
-      }
-      art.appendChild(svg("path", { "class": "bed", d: d }));
-      art.appendChild(svg("path", { "class": "dash", d: d }));
-      var done = svg("path", { "class": "done " + p, d: d, "stroke-dasharray": "0 99999" });
-      art.appendChild(done);
-      var stops = Array.prototype.map.call(j.querySelectorAll(".lane." + p + " [data-stop]"), function (el) {
-        var y = el.getBoundingClientRect().top - jr.top + 40;
-        var c = svg("circle", { "class": "stop " + p + (el.dataset.stop === "gap" ? " gap" : ""), cx: f(y), cy: y, r: 8 });
-        return { el: el, y: y, c: c };
-      });
-      road.lines[p] = { f: f, len: len, done: done, stops: stops };
-    });
-    Object.keys(road.lines).forEach(function (p) { road.lines[p].stops.forEach(function (s) { art.appendChild(s.c); }); });
-    art.appendChild(svg("circle", { "class": "origin", cx: W / 2, cy: 0, r: 9 }));
-    road.reach = Array.prototype.map.call(j.querySelectorAll("[data-reach]"), function (el) {
-      return { el: el, y: el.getBoundingClientRect().top - jr.top + 30 };
-    });
-    if (!road.lines[road.side]) road.side = Object.keys(road.lines)[0];
-    stepRoad();
-  }
-
-  function stepRoad() {
-    if (!road || state.screen !== "walk" || !document.body.contains(road.j)) return;
-    var top = road.j.getBoundingClientRect().top;
-    var y = Math.max(0, Math.min(road.H, window.innerHeight * 0.56 - top));
-    if (calm) y = road.H;
-    road.reached = Math.max(road.reached, y);
-    Object.keys(road.lines).forEach(function (p) {
-      var L = road.lines[p];
-      L.done.setAttribute("stroke-dasharray", L.len[Math.min(L.len.length - 1, Math.round(y / 6))].toFixed(1) + " 99999");
-      L.stops.forEach(function (s) {
-        if (road.reached < s.y || s.el.classList.contains("in")) { s.c.classList.toggle("on", y >= s.y); return; }
-        s.el.classList.add("in");
-        s.c.classList.add("on");
-        var n = s.el.querySelector("[data-count]");
-        if (n && !calm) countTo(n, 0, +n.dataset.count, 800);
-      });
-    });
-    road.reach.forEach(function (r) { if (road.reached >= r.y) r.el.classList.add("in"); });
-    var w = document.getElementById("walker");
-    var line = road.lines[road.side];
-    if (!line || !w) return;
-    var x = line.f(y);
-    w.style.transform = "translate(" + x.toFixed(1) + "px," + y.toFixed(1) + "px)";
-    w.style.display = calm ? "none" : "";
-  }
-
-  function afterWalk() {
-    road = null;
-    if (!D) return;
-    buildRoads();
-    if (roadWatch) roadWatch.disconnect();
-    if (window.ResizeObserver) {
-      roadWatch = new ResizeObserver(function () { buildRoads(); });
-      var journeyEl = document.getElementById("journey");
-      if (journeyEl) roadWatch.observe(journeyEl);
-    }
-  }
-
-  window.addEventListener("scroll", stepRoad, { passive: true });
-  window.addEventListener("pointermove", function (e) {
-    if (!road || calm || state.screen !== "walk" || window.innerWidth < 761) return;
-    var side = e.clientX < window.innerWidth / 2 ? "a" : "b";
-    if (side === road.side || !road.lines[side]) return;
-    road.side = side;
-    var w = document.getElementById("walker"), th = document.getElementById("trailheads");
-    if (th) th.dataset.side = side;
-    if (w) {
-      w.classList.add("hop");
-      stepRoad();
-      setTimeout(function () { w.classList.remove("hop"); }, 560);
-    }
-  }, { passive: true });
-
-  /* ---------- 地图 ---------- */
-  function sources(ids) {
-    if (!Array.isArray(ids) || !ids.length) return "";
-    var links = ids.map(function (id) {
-      var card = D.cards.find(function (item) { return item.id === id; });
-      if (!card) return "";
-      return '<button type="button" class="link" data-card="' + esc(id) + '">' + esc(card.author || "知乎用户") + "</button>";
-    }).filter(Boolean);
-    if (!links.length) return "";
-    return '<span class="from">来自 ' + links.join("、") + " 的讲述</span>";
-  }
-
-  function tipMatchedTags(fromIds) {
-    if (!state.tags.length || !Array.isArray(fromIds) || !fromIds.length) return [];
-    var matched = [];
-    fromIds.forEach(function (id) {
-      var card = D && D.cards.find(function (item) { return item.id === id; });
-      if (!card || !Array.isArray(card.tags)) return;
-      card.tags.forEach(function (tag) {
-        if (state.tags.includes(tag) && !matched.includes(tag)) matched.push(tag);
-      });
-    });
-    return matched;
-  }
-
-  function mapCol(path) {
-    var items = Array.isArray(D.map && D.map[path]) ? D.map[path] : [];
-    var hasCards = D.cards.some(function (card) { return card.path === path; });
-    var emptyMsg = hasCards ? "找到的讲述还不足以整理这条路的提醒。" : "这一条路，暂时还没有找到合适的亲身经历。";
-    return '<div class="map-col"><h2><i class="blaze ' + path + '"></i>' + esc(D.paths[path].name) + "</h2>" +
-      (items.length ? '<ol class="tips">' + items.map(function (m, i) {
-        var matched = tipMatchedTags(m.from);
-        var matchHtml = matched.length ? '<span class="tip-match">贴近你在意的：' + esc(matched.join("、")) + "</span>" : "";
-        return '<li class="' + path + '" id="tip-' + path + i + '" data-tip="' + path + i + '" tabindex="-1"><span class="num">' + (i + 1) +
-          "</span><div><strong>" + esc(m.text) + "</strong>" + matchHtml + sources(m.from) + "</div></li>";
-      }).join("") + "</ol>" : '<p class="notice">' + esc(emptyMsg) + "</p>") + "</div>";
-  }
-
-  function mapRoute(path, line, tail) {
-    var hasCards = D.cards.some(function (card) { return card.path === path; });
-    var missingEnd = (D.gaps || []).some(function (gap) { return gap.path === path && gap.stage === 3; });
-    var id = path === "a" ? "routeA" : "routeB";
-    var extension = tail.slice(tail.indexOf("C"));
-    if (!hasCards) return '<path class="unknown" id="' + id + '" d="' + line + extension + '"/>';
-    var known = '<path class="route r' + path + '" id="' + id + '" pathLength="1" d="' + line;
-    return missingEnd ? known + '"/><path class="unknown" d="M' + tail + '"/>' : known + extension + '"/>';
-  }
-
-  var chatStreamRaf = 0;
-
-  function abortActiveChat() {
-    if (chatStreamRaf) {
-      cancelAnimationFrame(chatStreamRaf);
-      chatStreamRaf = 0;
-    }
-    if (state.chat.abortCtrl) {
-      try { state.chat.abortCtrl.abort(); } catch {}
-      state.chat.abortCtrl = null;
-    }
-  }
-
-  function resetChatState(journeyKey) {
-    abortActiveChat();
-    if (state.chat.journeyKey && state.chat.messages.length) {
-      rememberChatForKey(state.chat.journeyKey, state.chat.messages);
-    }
-    state.chat.journeyKey = journeyKey || "";
-    var saved = journeyKey && storageCache.chatsByKey[journeyKey];
-    state.chat.messages = Array.isArray(saved) ? sanitizeStoredMessages(saved) : [];
-    state.chat.draft = "";
-    state.chat.pending = false;
-    state.chat.stream = null;
-    state.chat.reqId++;
-    state.chat.error = "";
-    state.chat.retryQuestion = "";
-    state.chat.boundary = null;
-  }
-
-  function ensureChatJourney() {
-    var key = (D && (D.id || D.title)) || "";
-    if (key !== state.chat.journeyKey) resetChatState(key);
-  }
-
-  function buildMapChatPrompts(journey) {
-    var pathA = (journey && journey.paths && journey.paths.a && journey.paths.a.name || "").trim();
-    var pathB = (journey && journey.paths && journey.paths.b && journey.paths.b.name || "").trim();
-    if (pathA && pathB) {
-      return [
-        "选了「" + pathA + "」的人，后来有人后悔吗？",
-        "如果「" + pathB + "」没走顺，过来人后来怎么调整的？",
-        "这两条路在收入、压力或发展上真实差别大吗？"
-      ];
-    }
-    return [
-      "走过这条路的人，后来有人后悔吗？",
-      "如果一开始没走顺，过来人后来怎么调整的？",
-      "这两条路在长期节奏和压力上真实差别大吗？"
-    ];
-  }
-
-  function compactJourneyForChat(journey) {
-    if (!journey) return null;
-    var cards = (Array.isArray(journey.cards) ? journey.cards : []).slice(0, 20).map(function (c) {
-      return {
-        id: c.id,
-        path: c.path,
-        stage: c.stage,
-        author: c.author,
-        role: c.role || null,
-        year: c.year || null,
-        votes: typeof c.votes === "number" ? c.votes : null,
-        text: Array.from(String(c.text || "")).slice(0, 260).join(""),
-        url: c.url || null
-      };
-    });
-    var stages = (Array.isArray(journey.stages) ? journey.stages : []).slice(0, 5).map(function (s) {
-      return { id: s.id, name: s.name, narration: s.narration || "" };
-    });
-    var mapData = journey.map || {};
-    return {
-      title: journey.title || "",
-      paths: {
-        a: { name: (journey.paths && journey.paths.a && journey.paths.a.name) || "" },
-        b: { name: (journey.paths && journey.paths.b && journey.paths.b.name) || "" }
-      },
-      cards: cards,
-      stages: stages,
-      map: {
-        a: Array.isArray(mapData.a) ? mapData.a.slice(0, 4) : [],
-        b: Array.isArray(mapData.b) ? mapData.b.slice(0, 4) : [],
-        regrets: Array.isArray(mapData.regrets) ? mapData.regrets.slice(0, 5) : []
-      }
-    };
-  }
-
-  function resolveCiteIndex(inlineCitations, sourcesList) {
-    var extMap = {};
-    var cardMap = {};
-    (Array.isArray(D && D.cards) ? D.cards : []).forEach(function (c) {
-      if (c && c.id) cardMap[c.id] = c;
-    });
-    (Array.isArray(inlineCitations) ? inlineCitations : []).forEach(function (item) {
-      if (!item || typeof item !== "object") return;
-      var id = String(item.id || item.extId || item.cardId || "").trim();
-      if (!id) return;
-      if (item.kind === "card" || item.cardId) {
-        if (!cardMap[id]) cardMap[id] = { id: id, author: item.label || item.author || "过来人" };
-      } else if (item.url) {
-        extMap[id] = item;
-      }
-    });
-    (Array.isArray(sourcesList) ? sourcesList : []).forEach(function (s, idx) {
-      if (!s || typeof s !== "object") return;
-      if (s.url) {
-        var key = String(s.id || s.extId || ("ext-" + (idx + 1))).trim();
-        if (!extMap[key]) extMap[key] = s;
-      }
-    });
-    return { cards: cardMap, exts: extMap };
-  }
-
-  function formatChatInline(text, citeIdx) {
-    var html = esc(text).replace(/\*\*([^*\n]{1,60})\*\*/g, "<strong>$1</strong>");
-    return html.replace(/\[(c|e):([^\]]{1,80})\]/g, function (_, kind, rawId) {
-      var id = String(rawId || "").trim();
-      if (!id) return "";
-      if (kind === "c") {
-        var card = citeIdx && citeIdx.cards && citeIdx.cards[id];
-        if (!card) return "";
-        var label = String(card.author || "过来人").trim();
-        return '<button type="button" class="cite-pill cite-card" data-cite-card="' + esc(id) + '" title="点此在上方图谱定位原话">' + esc(label) + "</button>";
-      }
-      var ext = citeIdx && citeIdx.exts && citeIdx.exts[id];
-      var href = ext ? safePublicHttpsUrl(ext.url) : "";
-      if (!href) return "";
-      var title = clipExcerpt(String(ext.label || ext.title || ext.site || "来源资料").trim(), 14);
-      return '<a class="cite-pill cite-ext" href="' + esc(href) + '" target="_blank" rel="noopener noreferrer">' + esc(title) + "</a>";
-    });
-  }
-
-  function renderChatAnswerHtml(rawText, inlineCitations, sourcesList) {
-    var normalized = String(rawText || "").replace(/\r\n?/g, "\n").trim();
-    if (!normalized) return "";
-    var citeIdx = resolveCiteIndex(inlineCitations, sourcesList);
-    var lines = normalized.split("\n");
-    var blocks = [];
-    var listType = "";
-    var listItems = [];
-    var paraLines = [];
-
-    function flushPara() {
-      if (!paraLines.length) return;
-      blocks.push("<p>" + paraLines.map(function (l) { return formatChatInline(l, citeIdx); }).join("<br>") + "</p>");
-      paraLines = [];
-    }
-    function flushList() {
-      if (!listItems.length) return;
-      var tag = listType === "ol" ? "ol" : "ul";
-      blocks.push("<" + tag + ">" + listItems.map(function (item) {
-        return "<li>" + formatChatInline(item, citeIdx) + "</li>";
-      }).join("") + "</" + tag + ">");
-      listType = "";
-      listItems = [];
-    }
-
-    lines.forEach(function (rawLine) {
-      var line = rawLine.trim();
-      if (!line) {
-        flushPara();
-        flushList();
-        return;
-      }
-      var ulMatch = /^(?:[-*•·])\s+(.+)$/.exec(line);
-      var olMatch = /^\d+[.、)）]\s*(.+)$/.exec(line);
-      if (ulMatch) {
-        flushPara();
-        if (listType && listType !== "ul") flushList();
-        listType = "ul";
-        listItems.push(ulMatch[1].trim());
-        return;
-      }
-      if (olMatch) {
-        flushPara();
-        if (listType && listType !== "ol") flushList();
-        listType = "ol";
-        listItems.push(olMatch[1].trim());
-        return;
-      }
-      flushList();
-      var headMatch = /^#{1,4}\s+(.+)$/.exec(line);
-      if (headMatch) {
-        flushPara();
-        blocks.push("<p><strong>" + esc(headMatch[1].trim()) + "</strong></p>");
-        return;
-      }
-      paraLines.push(line);
-    });
-    flushPara();
-    flushList();
-    return blocks.join("");
-  }
-
-  function renderChatSourcesHtml(sourcesList) {
-    if (!Array.isArray(sourcesList) || !sourcesList.length) return "";
-    var cards = (D && Array.isArray(D.cards)) ? D.cards : [];
-    var items = [];
-    sourcesList.forEach(function (s) {
-      if (!s || typeof s !== "object") return;
-      if (s.kind === "card") {
-        var cardId = String(s.cardId || "").trim();
-        var matched = cards.find(function (c) { return c.id === cardId; });
-        if (!matched) return;
-        var label = String(s.label || s.title || ((matched.author || "知乎用户") + " 的讲述")).trim();
-        items.push('<button type="button" class="link chat-source-item" data-card="' + esc(matched.id) + '">' + esc(label) + "</button>");
-        return;
-      }
-      if (s.kind === "zhihu" || s.kind === "web" || s.kind === "zhida") {
-        var safeUrl = safePublicHttpsUrl(s.url);
-        if (!safeUrl) return;
-        var site = String(s.site || (s.kind === "zhihu" ? "知乎" : s.kind === "zhida" ? "知乎直答" : "")).trim();
-        var title = String(s.title || site || "公开资料").trim();
-        var suffix = site && !title.includes(site) ? '<span class="chat-source-site">（' + esc(site) + "）</span>" : "";
-        items.push('<a class="link chat-source-item" href="' + esc(safeUrl) + '" target="_blank" rel="noopener noreferrer">' + esc(title) + suffix + "</a>");
-      }
-    });
-    if (!items.length) return "";
-    return '<div class="chat-sources"><span class="chat-sources-label">参考经历与资料</span><div class="chat-source-list">' + items.join("") + "</div></div>";
-  }
-
-  function appendCaretHtml(html) {
-    var caret = '<span class="chat-stream-caret" aria-hidden="true"></span>';
-    if (!html) return "";
-    if (/(<\/(?:p|li)>(?:<\/(?:ul|ol)>)?)$/.test(html)) {
-      return html.replace(/(<\/(?:p|li)>(?:<\/(?:ul|ol)>)?)$/, caret + "$1");
-    }
-    return html + caret;
-  }
-
-  function renderStreamPillsHtml(stream) {
-    var s = stream || {};
-    var pills = [];
-    var hasCards = Boolean(D && Array.isArray(D.cards) && D.cards.length > 0);
-    var hasText = Boolean(s.text && s.text.length > 0);
-
-    if (s.scope === "page_only") {
-      if (hasCards) {
-        pills.push('<span class="chat-pill done"><i class="chat-pill-dot" aria-hidden="true"></i>本页经历</span>');
-      }
-      if (!hasText) {
-        pills.push('<span class="chat-stream-status"><span class="chat-thinking"><span class="chat-thinking-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>正在结合这页的经历整理…</span></span></span>');
-      }
-      return pills.join("");
-    }
-
-    if (s.scope === "full") {
-      if (hasCards) {
-        pills.push('<span class="chat-pill done"><i class="chat-pill-dot" aria-hidden="true"></i>本页经历</span>');
-      }
-      var prog = s.progress || {};
-      var defs = [
-        { key: "zhida", label: "知乎直答" },
-        { key: "zhihu_search", label: "知乎搜索" },
-        { key: "global_search", label: "全网搜索" }
-      ];
-      defs.forEach(function (def) {
-        var entry = prog[def.key];
-        if (!entry) {
-          if (s.stage === "answering") return;
-          pills.push('<span class="chat-pill pending"><i class="chat-pill-dot" aria-hidden="true"></i>' + esc(def.label) + " · 查找中</span>");
-          return;
-        }
-        if (entry.status === "done") {
-          var text = def.key === "zhida"
-            ? def.label + " · 已参考"
-            : (entry.count > 0 ? def.label + " · 查到 " + entry.count + " 篇" : def.label + " · 无新增");
-          var cls = (def.key === "zhida" || entry.count > 0) ? "done" : "muted";
-          pills.push('<span class="chat-pill ' + cls + '"><i class="chat-pill-dot" aria-hidden="true"></i>' + esc(text) + "</span>");
-        } else if (entry.status === "skipped") {
-          pills.push('<span class="chat-pill muted"><i class="chat-pill-dot" aria-hidden="true"></i>' + esc(def.label) + " · 已跳过</span>");
-        } else {
-          pills.push('<span class="chat-pill muted"><i class="chat-pill-dot" aria-hidden="true"></i>' + esc(def.label) + " · 暂未返回</span>");
-        }
-      });
-      if (!hasText) {
-        var statusText = s.stage === "answering"
-          ? "资料已找齐，看山正在整理回答…"
-          : "正在查找知乎直答与公开资料…";
-        pills.push('<span class="chat-stream-status"><span class="chat-thinking"><span class="chat-thinking-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>' + esc(statusText) + "</span></span></span>");
-      }
-      return pills.join("");
-    }
-
-    if (!hasText) {
-      return '<span class="chat-stream-status"><span class="chat-thinking"><span class="chat-thinking-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>看山正在翻找本页经历、知乎直答和全网资料…</span></span></span>';
-    }
-    return "";
-  }
-
-  function renderChatTracksHtml(tracks, inlineCitations, sourcesList, streaming) {
-    if (!tracks || typeof tracks !== "object") return "";
-    var aText = typeof tracks.a === "string" ? tracks.a.trim() : "";
-    var bText = typeof tracks.b === "string" ? tracks.b.trim() : "";
-    var cText = typeof tracks.cross === "string" ? tracks.cross.trim() : "";
-    if (!aText && !bText && !cText) return "";
-    var nameA = (D && D.paths && D.paths.a && D.paths.a.name) || "蓝路";
-    var nameB = (D && D.paths && D.paths.b && D.paths.b.name) || "黄路";
-    var cols = [];
-    if (aText || streaming) {
-      cols.push({ key: "a", title: nameA + " · 亲历视角", text: aText });
-    }
-    if (bText || streaming) {
-      cols.push({ key: "b", title: nameB + " · 亲历视角", text: bText });
-    }
-    if (cText) {
-      cols.push({ key: "cross", title: "中途改道视角", text: cText });
-    }
-    if (!cols.length) return "";
-    return '<div class="roundtable" data-cols="' + cols.length + '">' + cols.map(function (col) {
-      var body = col.text
-        ? renderChatAnswerHtml(col.text, inlineCitations, sourcesList)
-        : '<p class="rt-pending">正在整理这一路的亲历线索…</p>';
-      if (streaming && col.text) body = appendCaretHtml(body);
-      return '<section class="rt-col rt-' + col.key + '">' +
-        '<header class="rt-head"><i class="rt-dot rt-' + col.key + '" aria-hidden="true"></i><span>' + esc(col.title) + "</span></header>" +
-        '<div class="rt-body">' + body + "</div></section>";
-    }).join("") + "</div>";
-  }
-
-  function formatChatCopyText(msg) {
-    if (!msg) return "";
-    var parts = [];
-    if (msg.tracks && (msg.tracks.a || msg.tracks.b || msg.tracks.cross)) {
-      var nA = (D && D.paths && D.paths.a && D.paths.a.name) || "路线一";
-      var nB = (D && D.paths && D.paths.b && D.paths.b.name) || "路线二";
-      if (msg.tracks.a) parts.push("【" + nA + " · 亲历视角】\n" + msg.tracks.a.trim());
-      if (msg.tracks.b) parts.push("【" + nB + " · 亲历视角】\n" + msg.tracks.b.trim());
-      if (msg.tracks.cross) parts.push("【中途改道视角】\n" + msg.tracks.cross.trim());
-    } else if (typeof msg.text === "string" && msg.text.trim()) {
-      parts.push(msg.text.trim());
-    }
-    if (!parts.length) return "";
-    var lines = [parts.join("\n\n").replace(/\[(?:c|e):[^\]]+\]/g, "")];
-    var srcList = Array.isArray(msg.sources) ? msg.sources : [];
-    var cards = (D && Array.isArray(D.cards)) ? D.cards : [];
-    var refLines = [];
-    srcList.forEach(function (s) {
-      if (!s || typeof s !== "object") return;
-      if (s.kind === "card") {
-        var card = cards.find(function (c) { return c.id === s.cardId; });
-        var label = String(s.label || s.title || (card ? (card.author || "知乎用户") + " 的讲述" : "")).trim();
-        var cardUrl = safeZhihuUrl((card && card.url) || s.url);
-        if (label) refLines.push("- " + label + (cardUrl ? " " + cardUrl : ""));
-      } else if (s.kind === "zhihu" || s.kind === "web" || s.kind === "zhida") {
-        var url = safePublicHttpsUrl(s.url);
-        if (!url) return;
-        var site = String(s.site || (s.kind === "zhihu" ? "知乎" : s.kind === "zhida" ? "知乎直答" : "")).trim();
-        var title = String(s.title || site || "公开资料").trim();
-        var suffix = site && !title.includes(site) ? "（" + site + "）" : "";
-        refLines.push("- " + title + suffix + " " + url);
-      }
-    });
-    if (refLines.length) {
-      lines.push("", "参考经历与资料：", refLines.join("\n"));
-    }
-    return lines.join("\n");
-  }
-
-  function renderMapChatInner() {
-    ensureChatJourney();
-    var chat = state.chat;
-    var prompts = buildMapChatPrompts(D);
-    var promptsHtml = (!chat.messages.length && !chat.pending)
-      ? '<div class="chat-prompts" role="group" aria-label="可以先问看山的问题">' +
-        prompts.map(function (q) {
-          return '<button type="button" class="chat-prompt-chip" data-chat-prompt="' + esc(q) + '">' + esc(q) + "</button>";
-        }).join("") + "</div>"
-      : "";
-
-    var lastAssistantIdx = -1;
-    chat.messages.forEach(function (m, idx) {
-      if (m.role === "assistant") lastAssistantIdx = idx;
-    });
-
-    var threadHtml = chat.messages.map(function (m, idx) {
-      if (m.role === "user") {
-        return '<div class="chat-msg user">' + esc(m.text) + "</div>";
-      }
-      var caps = Array.isArray(m.capabilities) ? m.capabilities.filter(Boolean) : [];
-      var capsFootHtml = caps.length
-        ? '<span class="chat-caps-foot">参考能力：' + esc(caps.join(" · ")) + "</span>"
-        : "";
-      var stoppedHtml = m.stopped ? '<span class="chat-stopped-tag">已停止生成</span>' : "";
-      var followUps = (idx === lastAssistantIdx && !chat.pending && Array.isArray(m.followUps))
-        ? m.followUps.filter(Boolean)
-        : [];
-      var followUpsHtml = followUps.length
-        ? '<div class="chat-followups" role="group" aria-label="可以继续追问">' +
-          followUps.map(function (q) {
-            return '<button type="button" class="chat-followup-chip" data-chat-prompt="' + esc(q) + '">' + esc(q) + "</button>";
-          }).join("") + "</div>"
-        : "";
-      var msgBodyHtml = renderChatTracksHtml(m.tracks, m.inlineCitations, m.sources, false) ||
-        renderChatAnswerHtml(m.text, m.inlineCitations, m.sources);
-      return '<article class="chat-msg assistant">' +
-        '<div class="chat-msg-head"><span class="chat-author">看山</span><span class="chat-ai-mark">由 AI 写成</span>' +
-        stoppedHtml + "</div>" +
-        '<div class="chat-body">' + msgBodyHtml + "</div>" +
-        renderChatSourcesHtml(m.sources) +
-        '<div class="chat-msg-foot">' + capsFootHtml +
-        '<button type="button" class="link chat-copy-btn" data-copy-chat="' + idx + '">复制这段回答</button></div>' +
-        followUpsHtml +
-        "</article>";
-    }).join("");
-
-    if (chat.pending) {
-      var streamObj = chat.stream || {};
-      var hasTrackDelta = Boolean(streamObj.tracks && (streamObj.tracks.a || streamObj.tracks.b || streamObj.tracks.cross));
-      var streamBodyHtml = hasTrackDelta
-        ? renderChatTracksHtml(streamObj.tracks, streamObj.inlineCitations, null, true)
-        : (streamObj.text ? appendCaretHtml(renderChatAnswerHtml(streamObj.text, streamObj.inlineCitations)) : "");
-      threadHtml += '<article class="chat-msg assistant is-thinking is-streaming" id="chatStreamingMsg" role="status">' +
-        '<div class="chat-msg-head"><span class="chat-author">看山</span><span class="chat-ai-mark">由 AI 写成</span></div>' +
-        '<div class="chat-stream-pills" id="chatStreamPills">' + renderStreamPillsHtml(streamObj) + "</div>" +
-        '<div class="chat-body" id="chatStreamBody">' + streamBodyHtml + "</div></article>";
-    }
-
-    var errHtml = "";
-    if (chat.error) {
-      errHtml = esc(chat.error) +
-        (chat.retryQuestion ? ' <button type="button" class="link" data-retry-chat>再试一次</button>' : "");
-    }
-
-    var actionBtnHtml = chat.pending
-      ? '<button type="button" class="btn quiet chat-stop" data-stop-chat>停止回答</button>'
-      : '<button type="submit" class="btn chat-submit">问看山</button>';
-
-    return '<div class="map-chat-card">' +
-      '<div class="chat-head">' +
-      '<img class="chat-guide" data-kanshan="idle" src="' + kanshan("idle") + '" alt="">' +
-      "<div><h2>还有想问的？接着问看山</h2>" +
-      '<p class="chat-sub">结合这页经历、知乎直答与全网检索回答你 · <span class="chat-ai-mark">由 AI 写成</span></p></div>' +
-      "</div>" +
-      promptsHtml +
-      '<div class="chat-thread" id="chatThread" aria-live="polite">' + threadHtml + "</div>" +
-      '<div id="chatBoundary">' + renderBoundaryCard(chat.boundary, { resetAttr: "data-clear-chat-boundary" }) + "</div>" +
-      '<p class="notice chat-error" id="chatError" role="status"' + (chat.error ? "" : " hidden") + ">" + errHtml + "</p>" +
-      '<form class="chat-form" id="mapChatForm" novalidate>' +
-      '<label class="sr-only" for="mapChatInput">接着向看山提问</label>' +
-      '<div class="chat-row">' +
-      '<input id="mapChatInput" name="question" type="text" maxlength="300" autocomplete="off"' +
-      ' placeholder="比如：走这条路前两年最容易踩哪些坑？如果选错了怎么调整？" value="' + esc(chat.draft) + '"' +
-      (chat.pending ? " disabled" : "") + ">" +
-      actionBtnHtml +
-      "</div></form></div>";
-  }
-
-  function refreshMapChat(opts) {
-    var holder = document.getElementById("mapChat");
-    if (!holder) return;
-    holder.innerHTML = renderMapChatInner();
-    if (opts && opts.scrollToLatest) {
-      var target = holder.querySelector(".chat-msg:last-child") ||
-        holder.querySelector(".boundary-card") ||
-        holder.querySelector("#chatError:not([hidden])");
-      if (target) {
-        var scrollBlock = (
-          (target.classList.contains("assistant") && !target.classList.contains("is-thinking")) ||
-          target.classList.contains("boundary-card")
-        ) ? "start" : "nearest";
-        target.scrollIntoView({ block: scrollBlock, behavior: calm ? "auto" : "smooth" });
-      }
-    }
-    if (opts && opts.focusInput) {
-      var input = document.getElementById("mapChatInput");
-      if (input && !input.disabled) input.focus({ preventScroll: true });
-    }
-  }
-
-  function updateStreamingPillsDom() {
-    if (state.screen !== "map" || !state.chat.pending || !state.chat.stream) return;
-    var pillsEl = document.getElementById("chatStreamPills");
-    if (pillsEl) pillsEl.innerHTML = renderStreamPillsHtml(state.chat.stream);
-  }
-
-  function scheduleStreamingBodyPaint() {
-    if (chatStreamRaf || state.screen !== "map" || !state.chat.pending || !state.chat.stream) return;
-    var paint = function () {
-      chatStreamRaf = 0;
-      if (state.screen !== "map" || !state.chat.pending || !state.chat.stream) return;
-      var bodyEl = document.getElementById("chatStreamBody");
-      if (bodyEl) {
-        var s = state.chat.stream;
-        var hasTracks = Boolean(s.tracks && (s.tracks.a || s.tracks.b || s.tracks.cross));
-        bodyEl.innerHTML = hasTracks
-          ? renderChatTracksHtml(s.tracks, s.inlineCitations, null, true)
-          : appendCaretHtml(renderChatAnswerHtml(s.text, s.inlineCitations));
-      }
-    };
-    if (calm) paint();
-    else chatStreamRaf = requestAnimationFrame(paint);
-  }
-
-  function dispatchSseFrame(rawFrame, onEvent) {
-    var lines = rawFrame.split(/\r?\n/);
-    var eventName = "message";
-    var dataLines = [];
-    lines.forEach(function (line) {
-      if (!line || line.startsWith(":")) return;
-      var colon = line.indexOf(":");
-      var field = colon === -1 ? line : line.slice(0, colon);
-      var value = colon === -1 ? "" : line.slice(colon + 1);
-      if (value.startsWith(" ")) value = value.slice(1);
-      if (field === "event") eventName = value || "message";
-      else if (field === "data") dataLines.push(value);
-    });
-    if (!dataLines.length) return;
-    var rawData = dataLines.join("\n");
-    var parsed = rawData;
-    try {
-      parsed = JSON.parse(rawData);
-    } catch {}
-    onEvent(eventName, parsed);
-  }
-
-  async function postChatStream(payload, signal, onEvent) {
-    var response;
-    try {
-      response = await fetch("/api/chat/stream", {
-        method: "POST",
-        credentials: "same-origin",
-        headers: {
-          "Content-Type": "application/json",
-          "Accept": "text/event-stream"
-        },
-        body: JSON.stringify(payload),
-        signal: signal
-      });
-    } catch (error) {
-      if (signal && signal.aborted) {
-        var abortErr = new Error("ABORTED");
-        abortErr.name = "AbortError";
-        throw abortErr;
-      }
-      throw makeApiError("网络连接断开，请稍后再试。", "NETWORK_ERROR", 0);
-    }
-
-    if (!response.ok) {
-      var errText = "";
-      try { errText = await response.text(); } catch {}
-      var errJson = null;
-      if (errText) {
-        try { errJson = JSON.parse(errText); } catch {}
-      }
-      var errObj = (errJson && errJson.error) || {};
-      var fallbackMsg = response.status === 429
-        ? "今天和看山聊的次数已用完，可以先看看上面的经历和地图。"
-        : response.status >= 500
-          ? "服务暂时忙不过来，请稍后再试。"
-          : "这次没能接通，请稍后再试。";
-      var fallbackCode = response.status === 429 ? "VISITOR_LIMIT" : "HTTP_ERROR";
-      throw makeApiError(errObj.message || fallbackMsg, errObj.code || fallbackCode, response.status, errObj.risk);
-    }
-
-    var contentType = (response.headers.get("content-type") || "").toLowerCase();
-    if (!contentType.includes("text/event-stream") || !response.body || !response.body.getReader) {
-      var json = await response.json();
-      onEvent("done", json);
-      return json;
-    }
-
-    var reader = response.body.getReader();
-    var decoder = new TextDecoder("utf-8");
-    var buffer = "";
-    var doneResult = null;
-    var streamErr = null;
-
-    function handleEvent(evName, data) {
-      if (evName === "done") {
-        doneResult = data;
-      } else if (evName === "error") {
-        var errInfo = (data && data.error) || data || {};
-        streamErr = makeApiError(
-          errInfo.message || "看山这次没整理完回答，请稍后再试。",
-          errInfo.code || "MODEL_ERROR",
-          errInfo.code === "TOPIC_BOUNDARY" ? 422 : 502,
-          errInfo.risk
-        );
-      }
-      onEvent(evName, data);
-    }
-
-    try {
-      while (true) {
-        var chunk = await reader.read();
-        if (chunk.done) break;
-        buffer += decoder.decode(chunk.value, { stream: true });
-        var frames = buffer.split(/\r?\n\r?\n/);
-        buffer = frames.pop() || "";
-        for (var i = 0; i < frames.length; i++) {
-          if (frames[i].trim()) dispatchSseFrame(frames[i], handleEvent);
-        }
-      }
-      buffer += decoder.decode();
-      if (buffer.trim()) dispatchSseFrame(buffer, handleEvent);
-    } catch (readErr) {
-      if (signal && signal.aborted) {
-        var aborted = new Error("ABORTED");
-        aborted.name = "AbortError";
-        throw aborted;
-      }
-      throw makeApiError("和看山的连接中断了，请再试一次。", "NETWORK_ERROR", 0);
-    }
-
-    if (streamErr) throw streamErr;
-    return doneResult;
-  }
-
-  function stopMapChat() {
-    if (!state.chat.pending) return;
-    var streamObj = state.chat.stream;
-    var partialText = streamObj && typeof streamObj.text === "string" ? streamObj.text.trim() : "";
-    var partialCaps = streamObj && Array.isArray(streamObj.capabilities) ? streamObj.capabilities.slice() : [];
-    state.chat.reqId++;
-    abortActiveChat();
-    state.chat.pending = false;
-    state.chat.stream = null;
-
-    if (partialText) {
-      state.chat.messages.push({
-        role: "assistant",
-        text: partialText,
-        capabilities: partialCaps,
-        sources: [],
-        followUps: [],
-        stopped: true
-      });
-    } else if (state.chat.messages.length && state.chat.messages[state.chat.messages.length - 1].role === "user") {
-      var popped = state.chat.messages.pop();
-      state.chat.draft = popped.text || "";
-    }
-    persistSession();
-    if (state.screen === "map") refreshMapChat({ focusInput: true });
-  }
-
-  async function sendMapChat(rawQuestion) {
-    if (!D || state.chat.pending) return;
-    ensureChatJourney();
-    var question = String(rawQuestion || "").trim();
-    state.chat.error = "";
-    state.chat.retryQuestion = "";
-    state.chat.boundary = null;
-
-    var len = Array.from(question).length;
-    if (!len) {
-      state.chat.error = "先写一句你想问看山的话，或者直接点上面的建议问题。";
-      refreshMapChat({ focusInput: true });
-      return;
-    }
-    if (len < 2 && !CRISIS_SHORT_RE.test(question)) {
-      state.chat.draft = question;
-      state.chat.error = "请至少写 2 个字，说清你想继续问看山什么。";
-      refreshMapChat({ focusInput: true });
-      return;
-    }
-    if (len > 300) {
-      state.chat.draft = question;
-      state.chat.error = "问题请控制在 300 字以内。";
-      refreshMapChat({ focusInput: true });
-      return;
-    }
-
-    var history = state.chat.messages.slice(-12).map(function (m) {
-      return { role: m.role, text: Array.from(String(m.text || "")).slice(0, 400).join("") };
-    });
-
-    abortActiveChat();
-    var controller = typeof AbortController === "function" ? new AbortController() : null;
-    state.chat.messages.push({ role: "user", text: question });
-    state.chat.draft = "";
-    state.chat.pending = true;
-    state.chat.abortCtrl = controller;
-    state.chat.stream = {
-      scope: "",
-      stage: "routing",
-      progress: {},
-      capabilities: [],
-      text: "",
-      tracks: { a: "", b: "", cross: "" },
-      inlineCitations: [],
-      scrolledOnFirstDelta: false
-    };
-    var reqId = ++state.chat.reqId;
-    var journeySnapshot = D;
-    var profilePayload = {
-      situation: state.situation || (journeySnapshot && journeySnapshot.title) || "",
-      tags: Array.isArray(state.tags) ? state.tags.slice() : [],
-      sliderWeights: Object.assign({}, state.sliderWeights)
-    };
-    refreshMapChat({ scrollToLatest: true });
-
-    function onStreamEvent(evName, payload) {
-      if (reqId !== state.chat.reqId || !state.chat.stream) return;
-      var s = state.chat.stream;
-      if (evName === "status" && payload && typeof payload === "object") {
-        if (payload.stage) s.stage = payload.stage;
-        if (payload.scope) s.scope = payload.scope;
-        if (Array.isArray(payload.capabilities)) s.capabilities = payload.capabilities.slice();
-        updateStreamingPillsDom();
-      } else if (evName === "progress" && payload && typeof payload === "object" && payload.capability) {
-        s.progress[payload.capability] = {
-          label: payload.label || payload.capability,
-          status: payload.status || "done",
-          count: Math.max(0, Number(payload.count) || 0)
-        };
-        updateStreamingPillsDom();
-      } else if (evName === "track_delta" && payload && typeof payload.text === "string" && payload.text) {
-        var trKey = payload.track === "a" || payload.track === "b" || payload.track === "cross" ? payload.track : "";
-        if (!trKey) return;
-        var wasEmptyTrack = !s.text && !s.tracks.a && !s.tracks.b && !s.tracks.cross;
-        s.tracks[trKey] = (s.tracks[trKey] || "") + payload.text;
-        if (wasEmptyTrack) {
-          updateStreamingPillsDom();
-          if (state.screen === "map" && !s.scrolledOnFirstDelta) {
-            s.scrolledOnFirstDelta = true;
-            var streamMsgT = document.getElementById("chatStreamingMsg");
-            if (streamMsgT) streamMsgT.scrollIntoView({ block: "start", behavior: calm ? "auto" : "smooth" });
-          }
-        }
-        scheduleStreamingBodyPaint();
-      } else if (evName === "delta" && payload && typeof payload.text === "string" && payload.text) {
-        var wasEmpty = !s.text && !s.tracks.a && !s.tracks.b && !s.tracks.cross;
-        s.text += payload.text;
-        if (wasEmpty) {
-          updateStreamingPillsDom();
-          if (state.screen === "map" && !s.scrolledOnFirstDelta) {
-            s.scrolledOnFirstDelta = true;
-            var streamMsg = document.getElementById("chatStreamingMsg");
-            if (streamMsg) {
-              streamMsg.scrollIntoView({ block: "start", behavior: calm ? "auto" : "smooth" });
-            }
-          }
-        }
-        scheduleStreamingBodyPaint();
-      }
-    }
-
-    try {
-      var reply;
-      var signal = controller ? controller.signal : undefined;
-      if (journeySnapshot && journeySnapshot.id) {
-        try {
-          reply = await postChatStream({
-            journeyId: journeySnapshot.id,
-            question: question,
-            history: history,
-            profile: profilePayload
-          }, signal, onStreamEvent);
-        } catch (firstError) {
-          if (firstError && firstError.status === 404 && firstError.code === "NOT_FOUND") {
-            reply = await postChatStream({
-              question: question,
-              history: history,
-              profile: profilePayload,
-              journey: compactJourneyForChat(journeySnapshot)
-            }, signal, onStreamEvent);
-          } else {
-            throw firstError;
-          }
-        }
-      } else {
-        reply = await postChatStream({
-          question: question,
-          history: history,
-          profile: profilePayload,
-          journey: compactJourneyForChat(journeySnapshot)
-        }, signal, onStreamEvent);
-      }
-
-      if (reqId !== state.chat.reqId) return;
-      if (chatStreamRaf) {
-        cancelAnimationFrame(chatStreamRaf);
-        chatStreamRaf = 0;
-      }
-      var finalStreamText = state.chat.stream ? state.chat.stream.text.trim() : "";
-      var streamTracks = state.chat.stream ? state.chat.stream.tracks : null;
-      var rawTracks = (reply && reply.tracks && typeof reply.tracks === "object") ? reply.tracks : streamTracks;
-      var finalTracks = rawTracks && (rawTracks.a || rawTracks.b || rawTracks.cross)
-        ? {
-          a: String(rawTracks.a || "").trim(),
-          b: String(rawTracks.b || "").trim(),
-          cross: String(rawTracks.cross || "").trim()
-        }
-        : null;
-      var finalAnswer = String((reply && reply.answer) || finalStreamText ||
-        (finalTracks ? [finalTracks.a, finalTracks.b, finalTracks.cross].filter(Boolean).join("\n\n") : "")).trim() ||
-        "看山暂时没整理出合适的内容，可以换个问法再试试。";
-      state.chat.pending = false;
-      state.chat.abortCtrl = null;
-      state.chat.stream = null;
-      state.chat.messages.push({
-        role: "assistant",
-        text: finalAnswer,
-        tracks: finalTracks,
-        inlineCitations: Array.isArray(reply && reply.inlineCitations) ? reply.inlineCitations : [],
-        capabilities: Array.isArray(reply && reply.capabilities) ? reply.capabilities : [],
-        sources: Array.isArray(reply && reply.sources) ? reply.sources : [],
-        followUps: Array.isArray(reply && reply.followUps) ? reply.followUps : []
-      });
-      persistSession();
-      if (state.screen === "map") refreshMapChat({ scrollToLatest: true });
-    } catch (error) {
-      if (reqId !== state.chat.reqId) return;
-      if (chatStreamRaf) {
-        cancelAnimationFrame(chatStreamRaf);
-        chatStreamRaf = 0;
-      }
-      var partial = state.chat.stream ? state.chat.stream.text.trim() : "";
-      var partialCaps = state.chat.stream && Array.isArray(state.chat.stream.capabilities)
-        ? state.chat.stream.capabilities.slice()
-        : [];
-      state.chat.pending = false;
-      state.chat.abortCtrl = null;
-      state.chat.stream = null;
-
-      if (error && error.name === "AbortError") {
-        if (partial) {
-          state.chat.messages.push({
-            role: "assistant",
-            text: partial,
-            capabilities: partialCaps,
-            sources: [],
-            followUps: [],
-            stopped: true
-          });
-        } else if (state.chat.messages.length && state.chat.messages[state.chat.messages.length - 1].role === "user") {
-          state.chat.messages.pop();
-          state.chat.draft = question;
-        }
-        persistSession();
-        if (state.screen === "map") refreshMapChat({ focusInput: true });
-        return;
-      }
-
-      if (error && error.code === "TOPIC_BOUNDARY") {
-        if (state.chat.messages.length && state.chat.messages[state.chat.messages.length - 1].role === "user") {
-          state.chat.messages.pop();
-        }
-        state.chat.boundary = { risk: error.risk || "", message: error.message };
-        state.chat.draft = "";
-      } else if (partial) {
-        state.chat.messages.push({
-          role: "assistant",
-          text: partial,
-          capabilities: partialCaps,
-          sources: [],
-          followUps: [],
-          stopped: true
-        });
-        state.chat.error = (error && error.message) || "回答因连接中断提前结束，可以再试一次。";
-        state.chat.retryQuestion = question;
-      } else {
-        if (state.chat.messages.length && state.chat.messages[state.chat.messages.length - 1].role === "user") {
-          state.chat.messages.pop();
-        }
-        if (error && error.code === "CHAT_QUESTION_REQUIRED") {
-          state.chat.draft = question;
-          state.chat.error = error.message || "请用 2 到 300 字说说你想继续问看山的问题。";
-        } else if (error && (isQuotaCode(error.code) || error.status === 429)) {
-          state.chat.draft = question;
-          state.chat.error = error.message || "今天和看山聊的次数已用完，可以先看看上面的经历和地图。";
-        } else {
-          state.chat.draft = question;
-          state.chat.error = (error && error.message) || "看山这次没能连上，请稍后再试。";
-          state.chat.retryQuestion = question;
-        }
-      }
-      persistSession();
-      if (state.screen === "map") refreshMapChat({ scrollToLatest: true });
-    }
-  }
-
-  function validMapTransitions() {
-    var list = Array.isArray(D && D.map && D.map.transitions) ? D.map.transitions : [];
-    return list.filter(function (tr) {
-      return tr && (tr.from === "a" || tr.from === "b") && (tr.to === "a" || tr.to === "b") &&
-        tr.from !== tr.to && D.paths && D.paths[tr.from] && D.paths[tr.to] && tr.summary;
-    }).slice(0, 4);
-  }
-
-  function renderRankedVoicesHtml(computed) {
-    if (!D || !Array.isArray(D.cards) || !D.cards.length) return "";
-    var cardById = new Map(D.cards.map(function (c) { return [c.id, c]; }));
-    var order = (computed && Array.isArray(computed.rankedCardIds) && computed.rankedCardIds.length)
-      ? computed.rankedCardIds
-      : D.cards.map(function (c) { return c.id; });
-    var drivers = (computed && computed.drivers) || {};
-    var topCards = order.map(function (id) { return cardById.get(id); }).filter(Boolean).slice(0, 6);
-    return topCards.map(function (c) {
-      var pName = (D.paths && D.paths[c.path] && D.paths[c.path].name) || "";
-      var stLbl = STAGE_TITLES[c.stage] || "";
-      var drv = drivers[c.id];
-      var hasCtx = Boolean((c.contextBefore && String(c.contextBefore).trim()) || (c.contextAfter && String(c.contextAfter).trim()));
-      var ctxOpen = Boolean(state.expandedCards[c.id]);
-      var href = safeZhihuUrl(c.url);
-      return '<article class="ranked-card" data-ranked-id="' + esc(c.id) + '">' +
-        '<div class="ranked-head">' +
-        '<span class="ranked-path path-' + esc(c.path) + '">' + esc(pName) + "</span>" +
-        "<b>" + esc(c.author || "知乎用户") + "</b>" +
-        (stLbl ? '<span class="ranked-stage">' + esc(stLbl) + "</span>" : "") +
-        '<span class="checked">' + (c.isUserPin ? "你的新路标 · 待发回知乎" : "原话已核对") + "</span></div>" +
-        (drv && drv.evidence ? '<p class="ranked-driver">命中「' + esc(drv.label) + "」原话：" + esc(clipExcerpt(drv.evidence, 46)) + "</p>" : "") +
-        (ctxOpen && c.contextBefore ? '<p class="voice-ctx">上文：' + esc(c.contextBefore) + "</p>" : "") +
-        '<p class="ranked-quote">' + esc(clipExcerpt(c.text, 108)) + "</p>" +
-        (ctxOpen && c.contextAfter ? '<p class="voice-ctx">下文：' + esc(c.contextAfter) + "</p>" : "") +
-        '<div class="ranked-foot">' +
-        '<button type="button" class="link" data-cite-card="' + esc(c.id) + '">在图上定位</button>' +
-        '<button type="button" class="link" data-map-counter="' + esc(c.id) + '">找个反例</button>' +
-        (hasCtx ? '<button type="button" class="link" data-toggle-ctx="' + esc(c.id) + '">' + (ctxOpen ? "收起上下文" : "展开上下文") + "</button>" : "") +
-        (href ? '<a class="link" href="' + esc(href) + '" target="_blank" rel="noopener noreferrer">看原回答</a>' : "") +
-        "</div></article>";
-    }).join("");
+    if (!coverage.sparse && !coverage.singlePath) return "";
+    return '<p class="sparse-note">这个路口，写下经历的人还很少。' +
+      readyCrossroads(D.prepared ? D.id : "").map(function (c) {
+        return '<button type="button" class="link" data-cross="' + esc(c.id) + '">' + esc(c.title) + "</button>";
+      }).join("") + "</p>";
   }
 
   function map() {
     if (!D || !Array.isArray(D.cards)) {
       return '<section class="search"><p class="notice" role="status">正在加载这张岔路口地图…</p></section>';
     }
-    ensureChatJourney();
-    var dots = Array.from({ length: D.cards.length }, function (_, i) {
-      return '<i class="wrote" style="--i:' + i + '"></i>';
-    }).join("");
-
-    var regrets = ((D.map && D.map.regrets) || []).map(function (r) {
-      if (!D.paths[r.path]) return "";
-      var pathName = D.paths[r.path].name;
-      var askRegret = "关于「" + pathName + "」里提到「" + clipExcerpt(r.text, 28) + "」的后悔经历，过来人一般是怎么应对或调整的？";
-      var srcHtml = sources(r.from);
-      var footLine = srcHtml
-        ? srcHtml.replace(/<\/span>$/, '<span class="sep">·</span><button type="button" class="link" data-ask-about="' + esc(askRegret) + '">就这段问看山</button></span>')
-        : '<span class="from"><button type="button" class="link" data-ask-about="' + esc(askRegret) + '">就这段问看山</button></span>';
-      return '<div class="regret"><b>' + esc(pathName) + "</b><p>" + esc(r.text) + footLine + "</p></div>";
-    }).filter(Boolean).join("");
-
-    var transitions = validMapTransitions();
-    var transitionsHtml = transitions.length
-      ? '<div class="block" id="transitionsBlock"><h2>走着走着换了路的人 <small class="block-sub">由 AI 从原文中整理</small></h2>' +
-        '<div class="trans-list">' + transitions.map(function (tr, idx) {
-          var fromName = D.paths[tr.from].name;
-          var toName = D.paths[tr.to].name;
-          var card = D.cards.find(function (c) { return c.id === tr.card; });
-          var author = tr.author || (card && card.author) || "知乎用户";
-          var safeUrl = safeZhihuUrl(tr.url || (card && card.url));
-          var article = isArticleUrl(safeUrl);
-          var askTrans = "像这样从「" + fromName + "」中途换到「" + toName + "」（" + clipExcerpt(tr.summary, 24) + "），实际转型难度大吗？";
-          var metaParts = [];
-          if (card) {
-            metaParts.push('来自 <button type="button" class="link" data-cite-card="' + esc(card.id) + '">' + esc(author) + "</button> 的讲述");
-          } else {
-            metaParts.push("来自 " + esc(author) + " 的讲述");
-          }
-          if (safeUrl) {
-            metaParts.push('<a class="link" href="' + esc(safeUrl) + '" target="_blank" rel="noopener noreferrer">' +
-              (article ? "看原文章" : "看原回答") + "</a>");
-          }
-          metaParts.push('<button type="button" class="link" data-ask-about="' + esc(askTrans) + '">就这段问看山</button>');
-          return '<div class="trans-item" id="trans-' + idx + '" data-trans="' + idx + '" tabindex="-1">' +
-            '<div class="trans-dir"><span class="trans-route"><i class="route-dot ' + tr.from + '" aria-hidden="true"></i>' + esc(fromName) + "</span>" +
-            '<span class="trans-arrow" aria-hidden="true">→</span>' +
-            '<span class="trans-route"><i class="route-dot ' + tr.to + '" aria-hidden="true"></i>' + esc(toName) + "</span></div>" +
-            '<div class="trans-body"><p class="trans-summary">' + esc(tr.summary) + "</p>" +
-            (tr.evidence ? '<p class="trans-evidence">' + esc(formatQuote(clipExcerpt(tr.evidence, 68))) + "</p>" : "") +
-            '<span class="from">' + metaParts.join('<span class="sep">·</span>') + "</span></div></div>";
-        }).join("") + "</div></div>"
-      : "";
-
-    var gaps = ["a", "b"].map(function (path) {
-      var hasCards = D.cards.some(function (card) { return card.path === path; });
-      var stages = (D.gaps || []).filter(function (g) { return g.path === path && g.stage !== 4; }).map(function (g) { return g.text || STAGE_TITLES[g.stage] || ""; }).filter(Boolean);
-      if (!stages.length) return "";
-      var gapDesc = hasCards ? stages.join("、") : "这一条路暂时还没有找到亲身经历";
-      return '<div class="gap-card"><h3>' + esc(D.paths[path].name) + "</h3><p>" + esc(gapDesc) +
-        '</p><button type="button" class="btn quiet" data-contribute="' + path + '">我走过，我来说</button></div>';
-    }).join("");
-
-    var mapTagsHtml = state.tags.length
-      ? '<p class="map-tags">本次关注：' + state.tags.map(function (t) { return "<b>" + esc(t) + "</b>"; }).join("") + "</p>"
-      : "";
-
-    var pinNoticeHtml = (state.userPins && D.id && Array.isArray(state.userPins[D.id]) && state.userPins[D.id].length && state.draft && state.draft.text)
-      ? '<div class="pin-return-bar" role="status"><p>你的新路标已落桩在图上（仅保存在本次浏览）。</p>' +
-        '<a class="btn quiet" href="' + esc(safeZhihuUrl((state.trace && state.trace.url) || (state.draft.recommendedQuestions && state.draft.recommendedQuestions[0] && state.draft.recommendedQuestions[0].url)) || "https://www.zhihu.com/") +
-        '" target="_blank" rel="noopener noreferrer" data-copy-publish="1">复制草稿并去知乎问题回答</a></div>'
-      : "";
-
-    return '<section class="map">' +
-      '<h1 class="display">' + chars("你的岔路口地图") + "</h1>" +
-      '<p class="map-topic">' + esc(D.title) + "</p>" +
-      mapTagsHtml +
-      pinNoticeHtml +
-      '<div class="ng-shell" id="neuralGraphHost"></div>' +
-      '<div class="sheet-actions"><button type="button" class="btn quiet" data-save>保存这张地图</button>' +
-      '<span class="expand-status" id="expandStatus" role="status" aria-live="polite"></span></div>' +
-      '<div class="sample" id="mapSample"><div class="sample-dots" aria-hidden="true">' + dots + "</div>" +
-      '<p id="mapSampleText">这张地图来自 ' + D.cards.length + " 段知乎经历。</p></div>" +
-      '<div class="block" id="rankedCardsBlock"><h2>随筹码实时重排的过来人</h2>' +
-      '<div class="ranked-grid" id="rankedCardsList">' + renderRankedVoicesHtml(null) + "</div></div>" +
-      '<h2 class="map-label">看山整理的提醒 <small>由 AI 写成</small></h2>' +
-      '<div class="map-cols">' + mapCol("a") + mapCol("b") + "</div>" +
-      '<div class="block"><h2>有人后悔吗</h2>' + (regrets || "<p>找到的片段里，还没有足够的讲述能回答这个问题。</p>") + "</div>" +
-      transitionsHtml +
-      '<section class="block map-chat" id="mapChat" aria-label="三视角圆桌追问">' + renderMapChatInner() + "</section>" +
-      (gaps ? '<div class="block"><h2>地图上的空白</h2><div class="map-gaps">' + gaps + "</div></div>" : "") +
-      '<div class="cta-row"><button type="button" class="btn" data-contribute-other>轮到看山问你：后来呢</button>' +
-      '<button type="button" class="btn quiet" data-go="walk">回去再看一遍</button></div></section>';
+    var mine = state.myNodes[D.id] || [];
+    return mapScreenHtml({
+      journey: D,
+      userNodes: mine,
+      view: viewFor(D.id),
+      pathShown: state.pathShown,
+      heading: chars(D.title),
+      sparseHtml: sparseNoteHtml(),
+      publishHref: mine.length && state.draft ? mine[mine.length - 1].publishHref : ""
+    });
   }
 
   function afterMap() {
-    if (!D) return;
-    endMap();
-    var host = document.getElementById("neuralGraphHost");
-    if (!host) return;
-
-    // 合并本次会话已落桩的临时路标
-    var savedPins = (state.userPins && D.id && Array.isArray(state.userPins[D.id])) ? state.userPins[D.id] : [];
-    if (savedPins.length) {
-      savedPins.forEach(function (pin) {
-        if (!D.cards.some(function (c) { return c.id === pin.id; })) D.cards.push(pin);
-      });
-    }
-
-    var rankedList = document.getElementById("rankedCardsList");
-    function paintRanked(computed) {
-      if (rankedList) rankedList.innerHTML = renderRankedVoicesHtml(computed);
-    }
-
-    graphCtrl = mountNeuralGraph(host, {
-      data: D,
-      initialWeights: Object.keys(state.sliderWeights || {}).length ? state.sliderWeights : undefined,
-      selectedTags: state.tags,
-      calm: calm,
-      remainingExpands: state.remainingExpands,
-      onWeightsChange: function (weights, computed) {
-        state.sliderWeights = Object.assign({}, weights);
-        paintRanked(computed);
-      },
-      onSelectCard: function () {},
-      onFindCounterExample: function () {},
-      onExpandBranch: async function (req) {
-        if (state.expandBusy || !D || !D.id) return;
-        if (state.remainingExpands <= 0) {
-          toast("本次旅程的深挖次数已用完");
-          return;
-        }
-        state.expandBusy = true;
-        var statusEl = document.getElementById("expandStatus");
-        if (statusEl) statusEl.textContent = "正在顺着「" + (req.label || "当前分支") + "」向知乎深挖…";
-        try {
-          var res = await api("/api/journeys/" + encodeURIComponent(D.id) + "/expand", req);
-          var added = Array.isArray(res && res.addedCards) ? res.addedCards : [];
-          if (Number.isFinite(res && res.remainingExpands)) state.remainingExpands = res.remainingExpands;
-          if (added.length) {
-            added.forEach(function (card) {
-              if (!D.cards.some(function (c) { return c.id === card.id; })) D.cards.push(card);
-            });
-          }
-          if (res && res.graph) D.graph = res.graph;
-          if (res && res.map) D.map = res.map;
-          if (graphCtrl) {
-            graphCtrl.applyPatch({
-              addedCards: added,
-              graph: res && res.graph,
-              map: res && res.map,
-              remainingExpands: state.remainingExpands
-            });
-            paintRanked(graphCtrl.getSnapshotState().activations);
-          }
-          var sampleTxt = document.getElementById("mapSampleText");
-          if (sampleTxt) sampleTxt.textContent = "这张地图来自 " + D.cards.length + " 段知乎经历。";
-          toast(added.length ? "已顺着这条线新长出 " + added.length + " 段知乎亲身经历" : "这一方向暂时没有更多新的亲身经历");
-        } catch (err) {
-          toast((err && err.message) || "这次深挖没有成功，可以稍后再试。");
-        } finally {
-          state.expandBusy = false;
-          if (statusEl) statusEl.textContent = "";
-        }
-      }
+    var root = document.getElementById("mapScreen");
+    if (!D || !root) return;
+    var replay = state.replay;
+    var landing = state.landing;
+    state.replay = false;
+    state.landing = null;
+    mapController = mountMapScreen(root, {
+      journey: D,
+      view: viewFor(D.id),
+      userNodes: function () { return state.myNodes[D.id] || []; },
+      calm: function () { return calm; },
+      now: NOW,
+      side: function () { return state.pathShown; },
+      setSide: function (side) { state.pathShown = side; persistSession(); },
+      api: api,
+      toast: toast,
+      persist: persistSession,
+      contribute: function (origin) { beginInterview(origin.path, true, { origin: origin }); },
+      walkerSrc: function () { return kanshan("stroll"); },
+      replay: replay,
+      landing: landing
     });
+  }
 
-    var snap0 = graphCtrl.getSnapshotState();
-    state.sliderWeights = Object.assign({}, snap0.weights);
-    paintRanked(snap0.activations);
-
-    if (state.pendingPinCard) {
-      var pinToDrop = state.pendingPinCard;
-      state.pendingPinCard = null;
-      graphCtrl.injectUserPin(pinToDrop);
-      paintRanked(graphCtrl.getSnapshotState().activations);
-      host.scrollIntoView({ block: "center", behavior: calm ? "auto" : "smooth" });
-      toast("你的新路标已落桩点亮地图");
+  /* ---------- 把你写的后来长回地图上 ---------- */
+  // 找出这段后来能长到哪张地图上。对不上任何一张就返回 null，不借别的路口顶替。
+  function pinTarget() {
+    if (!state.trace) return null;
+    var origin = state.pinOrigin;
+    if (origin && origin.title === state.trace.title) {
+      var other = origin.path === "a" ? "b" : "a";
+      var otherName = origin.journey.paths && origin.journey.paths[other] && origin.journey.paths[other].name;
+      if (state.trace.choice !== otherName) return { journeyId: origin.journeyId, origin: origin };
     }
+    var journeyId = state.trace.presetId || (D && D.title === state.trace.title ? D.id : "");
+    return journeyId ? { journeyId: journeyId, origin: null } : null;
+  }
+
+  function draftPublishHref() {
+    var recommended = state.draft && state.draft.recommendedQuestions && state.draft.recommendedQuestions[0];
+    return safeZhihuUrl(state.trace && state.trace.url) || safeZhihuUrl(recommended && recommended.url) || "https://www.zhihu.com/";
+  }
+
+  function pinChooserHtml(journey) {
+    var model = buildModel(journey);
+    var pins = Array.from(model.pins.values());
+    return '<div class="pin-choose" id="pinChooser" tabindex="-1"><h3>你这段经历，长在哪个图钉上？</h3>' +
+      ["a", "b"].map(function (path) {
+        var name = (model.paths[path] && model.paths[path].name) || "";
+        var own = pins.filter(function (pin) { return pin.path === path; });
+        return '<div class="pin-choose-road"><p><i class="blaze ' + path + '"></i>' + esc(name) + "</p><div>" +
+          (own.length ? own.map(function (pin) {
+            return '<button type="button" class="pin-option" data-pin-pick="' + esc(pin.id) + '">' +
+              '<span class="pin-name' + (pin.labelByAI ? " ai" : "") + '">' + esc(pin.label) + "</span></button>";
+          }).join("") : '<button type="button" class="pin-option" data-pin-road="' + path + '">直接长在「' + esc(name) + "」这条路上</button>") +
+          "</div></div>";
+      }).join("") +
+      (pins.some(function (pin) { return pin.labelByAI; }) ? '<p class="pin-choose-note">绿色的岔口名由看山归纳</p>' : "") +
+      "</div>";
+  }
+
+  function landOnMap(journey, pinId, path) {
+    D = journey;
+    var paragraphs = (Array.isArray(state.draft.sections) ? state.draft.sections : []).map(function (s) { return s.text; }).filter(Boolean);
+    if (!paragraphs.length) paragraphs = state.answers.filter(Boolean);
+    var mine = { id: "mine-" + Date.now(), pinId: pinId, path: path, paragraphs: paragraphs, publishHref: draftPublishHref() };
+    if (!state.myNodes[D.id]) state.myNodes[D.id] = [];
+    state.myNodes[D.id].push(mine);
+    if (pinId) {
+      var model = buildModel(D);
+      reveal(viewFor(D.id), model, model.pins.get(pinId).cardIds[0]);
+    }
+    state.pathShown = path;
+    state.landing = mine.id;
+    state.pinChoice = null;
+    persistSession();
+    go("map");
   }
 
   /* ---------- 后来呢（含知乎 OAuth 闭环 + 免登录采访） ---------- */
@@ -3164,6 +1384,11 @@ import { mountNeuralGraph } from "./graph.js";
 
     var draftHtml = "";
     if (state.draft) {
+      var target = pinTarget();
+      var pinButton = !target ? ""
+        : target.origin
+          ? '<button type="button" class="btn" data-pin-origin>长到刚才那张图上</button>'
+          : '<button type="button" class="btn" data-pin-choose aria-expanded="' + Boolean(state.pinChoice) + '">在地图上给它找个图钉</button>';
       var publishHref = safeZhihuUrl(state.trace.url) || "https://www.zhihu.com/";
       var hasSourceUrl = Boolean(safeZhihuUrl(state.trace.url));
       var activeYear = (traceMeta && traceMeta.year) || state.trace.year || state.laterYear || "";
@@ -3194,10 +1419,11 @@ import { mountNeuralGraph } from "./graph.js";
         }).join("") +
         '<p class="legend">正文逐字保留了你的回答，<i>绿色小标题由看山（AI）添加</i>。</p></div>' +
         '<div class="cta-row">' +
-        '<button type="button" class="btn" data-pin-to-map>在刚才的地图上落桩看看</button>' +
+        pinButton +
         '<button type="button" class="btn quiet" data-copy>复制草稿</button>' +
         '<a class="btn quiet" href="' + esc(publishHref) + '" target="_blank" rel="noopener noreferrer" data-copy-publish="1">' +
         (hasSourceUrl ? "去知乎原页发布" : "打开知乎发布") + "</a></div>" +
+        (state.pinChoice ? pinChooserHtml(state.pinChoice) : "") +
         recQuestionsHtml + "</div>";
     }
 
@@ -3224,10 +1450,12 @@ import { mountNeuralGraph } from "./graph.js";
     }
   }
 
-  var SCREENS = { home: home, ask: ask, search: search, walk: walk, map: map, later: later };
-  var AFTER = { home: afterHome, search: afterSearch, walk: afterWalk, map: afterMap, later: afterLater };
+  var SCREENS = { home: home, ask: ask, search: search, map: map, later: later };
+  var AFTER = { home: afterHome, search: afterSearch, map: afterMap, later: afterLater };
 
   function render() {
+    endMap();
+    endSearch();
     app.innerHTML = SCREENS[state.screen]();
     renderSteps();
     if (AFTER[state.screen]) AFTER[state.screen]();
@@ -3244,18 +1472,14 @@ import { mountNeuralGraph } from "./graph.js";
   /* ---------- 事件 ---------- */
   function showJourney(result) {
     D = result;
-    state.walkFilter = "all";
-    state.sliderWeights = {};
-    state.remainingExpands = 3;
-    state.expandedCards = {};
-    state.walkCounterFor = {};
-    ensureChatJourney();
+    state.views[D.id] = newView();
     var countA = (result.cards || []).filter(function (c) { return c.path === "a"; }).length;
     var countB = (result.cards || []).filter(function (c) { return c.path === "b"; }).length;
     state.pathShown = countA === 0 && countB > 0 ? "b" : "a";
     state.searchIssue = null;
+    state.replay = true;
     persistSession();
-    go("walk");
+    go("map");
   }
 
   async function pending(control, label, request, done, failed) {
@@ -3282,6 +1506,9 @@ import { mountNeuralGraph } from "./graph.js";
   }
 
   function beginInterview(path, useJourney, opts) {
+    var origin = opts && opts.origin;
+    state.pinOrigin = origin && D ? Object.assign({ journey: D }, origin) : null;
+    state.pinChoice = null;
     if (useJourney && D && path) {
       var choiceName = (D.paths && D.paths[path] && D.paths[path].name) || "";
       state.contribution = {
@@ -3487,7 +1714,7 @@ import { mountNeuralGraph } from "./graph.js";
 
   document.addEventListener("submit", function (e) {
     var form = e.target;
-    if (!["askForm", "clarifyForm", "mapChatForm", "interviewForm", "draftForm"].includes(form.id)) return;
+    if (!["askForm", "clarifyForm", "interviewForm", "draftForm"].includes(form.id)) return;
     e.preventDefault();
     var button = e.submitter || form.querySelector('button[type="submit"]');
     var data = new FormData(form);
@@ -3498,11 +1725,6 @@ import { mountNeuralGraph } from "./graph.js";
 
     if (form.id === "clarifyForm") {
       return submitClarify(form, button);
-    }
-
-    if (form.id === "mapChatForm") {
-      var qInput = form.elements.question;
-      return sendMapChat(qInput ? qInput.value : state.chat.draft);
     }
 
     if (form.id === "interviewForm") {
@@ -3644,16 +1866,6 @@ import { mountNeuralGraph } from "./graph.js";
       state.laterUrlDraft = e.target.value;
       return;
     }
-    if (e.target.id === "mapChatInput") {
-      state.chat.draft = e.target.value;
-      if (state.chat.error) {
-        state.chat.error = "";
-        state.chat.retryQuestion = "";
-        var chatErr = document.getElementById("chatError");
-        if (chatErr) { chatErr.hidden = true; chatErr.innerHTML = ""; }
-      }
-      return;
-    }
     if (e.target.id === "clarifyInput") {
       state.clarifyInput = e.target.value;
       if (state.clarifyError) {
@@ -3675,6 +1887,7 @@ import { mountNeuralGraph } from "./graph.js";
     state.answers[+index] = e.target.value;
     if (state.draft) {
       state.draft = null;
+      state.pinChoice = null;
       var dr = document.getElementById("draft-result");
       if (dr) dr.remove();
     }
@@ -3703,7 +1916,7 @@ import { mountNeuralGraph } from "./graph.js";
       if (d.stepGo === "later") {
         return beginInterview("", false, { fromMap: state.screen === "map" });
       }
-      if ((d.stepGo === "walk" || d.stepGo === "map") && D && Array.isArray(D.cards) && D.cards.length) {
+      if (d.stepGo === "map" && D && Array.isArray(D.cards) && D.cards.length) {
         return go(d.stepGo);
       }
       return;
@@ -3730,35 +1943,6 @@ import { mountNeuralGraph } from "./graph.js";
         persistSession();
         render();
         app.focus({ preventScroll: true });
-      }
-      return;
-    }
-
-    if (d.askAbout) {
-      var prefillQuestion = String(d.askAbout || "").trim();
-      if (!prefillQuestion || !D) return;
-      ensureChatJourney();
-      state.chat.draft = prefillQuestion;
-      state.chat.error = "";
-      state.chat.retryQuestion = "";
-      state.chat.boundary = null;
-      function focusMapChatInput() {
-        var input = document.getElementById("mapChatInput");
-        if (!input) return;
-        input.value = state.chat.draft;
-        input.scrollIntoView({ block: "center", behavior: calm ? "auto" : "smooth" });
-        if (!input.disabled) {
-          input.focus({ preventScroll: true });
-          try { input.setSelectionRange(input.value.length, input.value.length); } catch {}
-        }
-      }
-      if (state.screen === "map") {
-        refreshMapChat();
-        focusMapChatInput();
-      } else {
-        go("map", function () {
-          focusMapChatInput();
-        });
       }
       return;
     }
@@ -3853,75 +2037,6 @@ import { mountNeuralGraph } from "./graph.js";
       return;
     }
 
-    if ("clearChatBoundary" in d) {
-      state.chat.boundary = null;
-      state.chat.draft = "";
-      refreshMapChat({ focusInput: true });
-      return;
-    }
-
-    if (d.chatPrompt !== undefined) {
-      return sendMapChat(d.chatPrompt);
-    }
-
-    if ("retryChat" in d) {
-      return sendMapChat(state.chat.retryQuestion || state.chat.draft);
-    }
-
-    if ("stopChat" in d) {
-      return stopMapChat();
-    }
-
-    if (d.copyChat !== undefined) {
-      var chatMsg = state.chat.messages[+d.copyChat];
-      var copyText = formatChatCopyText(chatMsg);
-      if (!copyText) return;
-      if (navigator.clipboard) {
-        navigator.clipboard.writeText(copyText).then(function () {
-          toast("已复制看山的回答");
-        }, function () {
-          toast("请选中文字手动复制");
-        });
-      } else {
-        toast("请选中文字手动复制");
-      }
-      return;
-    }
-
-    if (d.walkFilter !== undefined) {
-      var nextFilter = d.walkFilter === "similar" ? "similar" : "all";
-      if (state.walkFilter !== nextFilter) {
-        state.walkFilter = nextFilter;
-        render();
-        var activeBtn = app.querySelector('[data-walk-filter="' + nextFilter + '"]');
-        if (activeBtn) activeBtn.focus({ preventScroll: true });
-      }
-      return;
-    }
-
-    if (d.jumpStage !== undefined) {
-      var targetStageId = Number(d.jumpStage);
-      if (!Number.isInteger(targetStageId)) return;
-      if (window.innerWidth <= 760 && D && Array.isArray(D.cards)) {
-        var visibleForJump = state.walkFilter === "similar" ? D.cards.filter(isSimilarCard) : D.cards;
-        var hasInCurrent = visibleForJump.some(function (c) { return c.path === state.pathShown && c.stage === targetStageId; });
-        var otherSide = state.pathShown === "a" ? "b" : "a";
-        var hasInOther = visibleForJump.some(function (c) { return c.path === otherSide && c.stage === targetStageId; });
-        if (!hasInCurrent && hasInOther) {
-          state.pathShown = otherSide;
-          persistSession();
-          render();
-        }
-      }
-      var stageEl = document.getElementById("stage-" + targetStageId);
-      if (stageEl) {
-        stageEl.scrollIntoView({ block: "start", behavior: calm ? "auto" : "smooth" });
-        stepRoad();
-        if (!calm) setTimeout(stepRoad, 360);
-      }
-      return;
-    }
-
     if ("jumpSignpost" in d) {
       var sp = document.getElementById("signpost") || document.getElementById("homeCrossroads");
       if (sp) sp.scrollIntoView({ block: "start", behavior: calm ? "auto" : "smooth" });
@@ -3983,25 +2098,6 @@ import { mountNeuralGraph } from "./graph.js";
       }, calm ? 0 : 380);
     }
 
-    if (d.path) {
-      state.pathShown = d.path;
-      persistSession();
-      render();
-      var tab = app.querySelector('.path-tabs [data-path="' + d.path + '"]');
-      if (window.innerWidth <= 760) {
-        var journeyTop = document.getElementById("journey");
-        if (journeyTop) {
-          journeyTop.scrollIntoView({ block: "start", behavior: calm ? "auto" : "smooth" });
-        }
-        if (tab) tab.focus({ preventScroll: true });
-      } else if (tab) {
-        tab.focus({ preventScroll: true });
-      }
-      return;
-    }
-
-    if ("onward" in d) return go("map");
-
     if ("hotCross" in d) {
       var hot = state.hotCrossroad;
       if (!hot || !hot.situation) return;
@@ -4011,76 +2107,6 @@ import { mountNeuralGraph } from "./graph.js";
       var submitBtnEl = askFormEl && askFormEl.querySelector('button[type="submit"]');
       if (sitInput) sitInput.value = hot.situation;
       if (askFormEl && submitBtnEl) return submitSituation(askFormEl, submitBtnEl);
-      return;
-    }
-
-    if (d.toggleCtx) {
-      var ctxId = d.toggleCtx;
-      state.expandedCards[ctxId] = !state.expandedCards[ctxId];
-      if (state.screen === "map") {
-        var rList = document.getElementById("rankedCardsList");
-        if (rList) rList.innerHTML = renderRankedVoicesHtml(graphCtrl ? graphCtrl.getSnapshotState().activations : null);
-      } else if (state.screen === "walk") {
-        var keepY = window.scrollY;
-        render();
-        window.scrollTo(0, keepY);
-      }
-      return;
-    }
-
-    if (d.walkCounter) {
-      var targetId = d.walkCounter;
-      if (state.walkCounterFor[targetId]) {
-        delete state.walkCounterFor[targetId];
-      } else {
-        var srcCard = D && Array.isArray(D.cards) ? D.cards.find(function (c) { return c.id === targetId; }) : null;
-        var counter = findCounterCard(srcCard);
-        if (!counter) {
-          toast("当前样本里暂时没有同条件下的相反经历。");
-          return;
-        }
-        state.walkCounterFor[targetId] = counter.id;
-      }
-      var prevY = window.scrollY;
-      render();
-      window.scrollTo(0, prevY);
-      return;
-    }
-
-    if (d.citeCard) {
-      if (state.screen === "map" && graphCtrl) {
-        graphCtrl.highlightCard(d.citeCard, { scrollIntoView: true });
-        return;
-      }
-      var citeTarget = D && Array.isArray(D.cards) ? D.cards.find(function (item) { return item.id === d.citeCard; }) : null;
-      if (citeTarget) {
-        state.walkFilter = "all";
-        state.pathShown = citeTarget.path;
-        persistSession();
-        return go("walk", function () {
-          var srcNode = document.getElementById("card-" + citeTarget.id);
-          if (srcNode) {
-            srcNode.classList.add("in");
-            srcNode.scrollIntoView({ block: "center" });
-            srcNode.focus({ preventScroll: true });
-            stepRoad();
-          }
-        });
-      }
-      return;
-    }
-
-    if (d.mapCounter) {
-      if (state.screen === "map" && graphCtrl) {
-        var srcC = D && Array.isArray(D.cards) ? D.cards.find(function (c) { return c.id === d.mapCounter; }) : null;
-        var foundPair = graphCtrl.showCounterExample(d.mapCounter, srcC && srcC.counterExampleId);
-        if (!foundPair) {
-          toast("当前样本里暂时没有可对照的反例。");
-          return;
-        }
-        var gHost = document.getElementById("neuralGraphHost");
-        if (gHost) gHost.scrollIntoView({ block: "center", behavior: calm ? "auto" : "smooth" });
-      }
       return;
     }
 
@@ -4105,7 +2131,10 @@ import { mountNeuralGraph } from "./graph.js";
           choice: state.trace.choice,
           trace: state.trace.trace || undefined,
           step: nextStep,
-          qa: qaHistory
+          qa: qaHistory,
+          pin: state.pinOrigin && state.pinOrigin.pinLabel
+            ? { label: state.pinOrigin.pinLabel, quote: state.pinOrigin.quote }
+            : undefined
         });
       }, function (res) {
         if (res && typeof res.question === "string" && res.question.trim()) {
@@ -4127,81 +2156,41 @@ import { mountNeuralGraph } from "./graph.js";
       });
     }
 
-    if ("pinToMap" in d) {
-      if (!state.draft || !state.trace) return;
-      var sections = Array.isArray(state.draft.sections) ? state.draft.sections : [];
-      var joinedText = sections.map(function (s) { return s.text; }).filter(Boolean).join(" ").trim() ||
-        state.answers.filter(Boolean).join(" ").trim();
-      if (!joinedText) return;
-      return pending(t, "正在落桩到地图…", async function () {
-        if (!D || !Array.isArray(D.cards) || !D.cards.length) {
-          var fallbackId = (state.trace && state.trace.presetId) ||
-            (state.crossroads.find(function (c) { return c.ready; }) || {}).id || "phd";
-          D = await api("/api/journeys/" + encodeURIComponent(fallbackId));
+    if ("pinOrigin" in d) {
+      var target = pinTarget();
+      if (!state.draft || !target || !target.origin) return;
+      return landOnMap(target.origin.journey, target.origin.pinId, target.origin.path);
+    }
+
+    if ("pinChoose" in d) {
+      var chooseTarget = pinTarget();
+      if (!state.draft || !chooseTarget) return;
+      return pending(t, "正在打开那张地图…", async function () {
+        if (D && D.id === chooseTarget.journeyId) return D;
+        return storageCache.liveJourneys[chooseTarget.journeyId] ||
+          api("/api/journeys/" + encodeURIComponent(chooseTarget.journeyId));
+      }, function (journey) {
+        state.pinChoice = journey;
+        render();
+        var chooser = document.getElementById("pinChooser");
+        if (chooser) {
+          chooser.focus({ preventScroll: true });
+          chooser.scrollIntoView({ block: "center", behavior: calm ? "auto" : "smooth" });
         }
-        var choiceStr = String(state.trace.choice || "").trim();
-        var nameA = (D.paths && D.paths.a && D.paths.a.name) || "";
-        var nameB = (D.paths && D.paths.b && D.paths.b.name) || "";
-        var pinPath = (choiceStr && nameB && (choiceStr.includes(nameB) || nameB.includes(choiceStr))) ? "b" : "a";
-        var matchingGap = (D.gaps || []).find(function (g) { return g.path === pinPath && g.stage >= 0 && g.stage <= 3; });
-        var yrNum = parseInt(String((state.trace.trace && state.trace.trace.year) || state.trace.year || state.laterYear || ""), 10);
-        var inferredStage = !isNaN(yrNum) && yrNum >= 1990 && yrNum <= NOW
-          ? (NOW - yrNum >= 5 ? 3 : NOW - yrNum >= 2 ? 2 : NOW - yrNum >= 1 ? 1 : 0)
-          : 1;
-        var pinStage = matchingGap ? matchingGap.stage : inferredStage;
-        var tempCard = {
-          id: "user-pin-" + Date.now(),
-          path: pinPath,
-          stage: pinStage,
-          author: "你",
-          text: clipExcerpt(joinedText, 180),
-          year: NOW,
-          isUserPin: true,
-          badgeLabel: "你的新路标 · 待发回知乎"
-        };
-        var jKey = D.id || "local";
-        if (!state.userPins[jKey]) state.userPins[jKey] = [];
-        state.userPins[jKey].push(tempCard);
-        state.pendingPinCard = tempCard;
-        return tempCard;
-      }, function () {
-        go("map");
       });
     }
 
-    if ("save" in d) {
-      return pending(t, "正在生成图片…", function () {
-        var svgNode = document.querySelector("#neuralGraphHost svg.ng-svg") || document.getElementById("mapArt");
-        var snap = graphCtrl ? graphCtrl.getSnapshotState() : null;
-        return saveMapImage(svgNode, D, state.tags, snap);
-      }, function () {
-        toast("地图已保存为图片");
-      }, function () {
-        toast("图片没有生成，请再试一次。");
-      });
+    if (d.pinPick !== undefined && state.pinChoice && state.draft) {
+      var pickedPin = buildModel(state.pinChoice).pins.get(d.pinPick);
+      if (pickedPin) landOnMap(state.pinChoice, pickedPin.id, pickedPin.path);
+      return;
     }
 
-    if (d.card) {
-      var card = D && D.cards.find(function (item) { return item.id === d.card; });
-      if (card) {
-        state.walkFilter = "all";
-        state.pathShown = card.path;
-        persistSession();
-        return go("walk", function () {
-          var source = document.getElementById("card-" + card.id);
-          if (source) {
-            source.classList.add("in");
-            source.scrollIntoView({ block: "center" });
-            source.focus({ preventScroll: true });
-            stepRoad();
-          }
-        });
-      }
+    if (d.pinRoad !== undefined && state.pinChoice && state.draft) {
+      return landOnMap(state.pinChoice, null, d.pinRoad);
     }
 
     if ("contributeOther" in d) return beginInterview("", false, { fromMap: true });
-
-    if ("contribute" in d) return beginInterview(d.contribute, Boolean(d.contribute), { fromMap: !d.contribute });
 
     if (d.laterPreset !== undefined) {
       var presetItem = LATER_PRESETS[+d.laterPreset];
@@ -4244,16 +2233,6 @@ import { mountNeuralGraph } from "./graph.js";
       if (state.laterShowUrl) {
         var urlEl = document.getElementById("publishUrl");
         if (urlEl) urlEl.focus({ preventScroll: true });
-      }
-      return;
-    }
-
-    if (d.take) {
-      var choiceInput = document.getElementById("choice");
-      if (choiceInput && state.contribution && state.contribution.paths && state.contribution.paths[d.take]) {
-        state.laterChoiceDraft = state.contribution.paths[d.take].name;
-        choiceInput.value = state.laterChoiceDraft;
-        choiceInput.focus();
       }
       return;
     }
@@ -4368,18 +2347,13 @@ import { mountNeuralGraph } from "./graph.js";
       }
       return go("ask", null, { fromHash: true });
     }
-    if ((route.screen === "walk" || route.screen === "map") && (route.presetId || route.journeyId)) {
+    if (route.screen === "map" && (route.presetId || route.journeyId)) {
       state.seenOpening = true;
       var targetId = route.live ? route.journeyId : route.presetId;
-      if (D && D.id === targetId) {
-        ensureChatJourney();
-        return go(route.screen, null, { fromHash: true });
-      }
+      if (D && D.id === targetId) return go("map", null, { fromHash: true });
       if (route.live && storageCache.liveJourneys[targetId]) {
         D = storageCache.liveJourneys[targetId];
-        state.walkFilter = "all";
-        ensureChatJourney();
-        return go(route.screen, null, { fromHash: true });
+        return go("map", null, { fromHash: true });
       }
       try {
         var fetched = await api("/api/journeys/" + encodeURIComponent(targetId));
@@ -4388,10 +2362,8 @@ import { mountNeuralGraph } from "./graph.js";
           D = fetched;
           if (!D.id) D.id = targetId;
           if (route.presetId && D.prepared === undefined) D.prepared = true;
-          state.walkFilter = "all";
-          ensureChatJourney();
           persistSession();
-          return go(route.screen, null, { fromHash: true });
+          return go("map", null, { fromHash: true });
         }
       } catch {}
       if (seq !== routeSeq) return;
@@ -4444,11 +2416,10 @@ import { mountNeuralGraph } from "./graph.js";
       return { authFlag: authFlag, pendingRoute: null };
     }
 
-    if (parsed.screen === "walk" || parsed.screen === "map") {
+    if (parsed.screen === "map") {
       state.seenOpening = true;
       if (parsed.live && parsed.journeyId && storageCache.liveJourneys[parsed.journeyId]) {
         D = storageCache.liveJourneys[parsed.journeyId];
-        ensureChatJourney();
         state.screen = parsed.screen;
         return { authFlag: null, pendingRoute: null };
       }
@@ -4488,7 +2459,7 @@ import { mountNeuralGraph } from "./graph.js";
   async function loadHome(boot) {
     var authFlag = boot && boot.authFlag;
     var pendingRoute = boot && boot.pendingRoute;
-    if (pendingRoute && (pendingRoute.screen === "walk" || pendingRoute.screen === "map")) {
+    if (pendingRoute && pendingRoute.screen === "map") {
       applyHashRoute(pendingRoute, { fromHash: true });
     }
     fetchHotCrossroad();
@@ -4496,8 +2467,6 @@ import { mountNeuralGraph } from "./graph.js";
       var config = await api("/api/crossroads");
       state.crossroads = Array.isArray(config.crossroads) ? config.crossroads : [];
       state.live = config.live !== false;
-      if (typeof config.chatReady === "boolean") state.chatReady = config.chatReady;
-      if (typeof config.zhidaReady === "boolean") state.zhidaReady = config.zhidaReady;
       state.oauthReady = Boolean(config.oauthReady);
       state.quotaExhausted = Boolean(config.quotaExhausted);
     } catch {
