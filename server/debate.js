@@ -16,7 +16,7 @@ const MAX_CHARS = {
 
 const CONTROL_CHARS_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/gu;
 const SENTENCE_END_RE = /[。.！？!?…]$/u;
-const SELF_LEAN_RE = /我[^。！？!?；;，,]{0,6}(?:倾向|偏向)/u;
+const SELF_LEAN_RE = /(?<![自忘无])我[^。！？!?；;，,]{0,6}(?:倾向|偏向)(?![和与跟及同、])/u;
 const VALID_LEANS = new Set(["a", "b", "unsure"]);
 
 function cleanInputText(value, maxChars = 500) {
@@ -48,7 +48,7 @@ function hasLeanMentionInBecause(because, pathAName, pathBName) {
   const names = [...new Set([pathAName, pathBName].filter(Boolean))].map(escapeRegExp);
   if (!names.length) return false;
   const pattern = new RegExp(
-    `(?:倾向|偏向)(?:于|去|在|走|选|先|[\\s：:，,、「『“"（(])*(?:${names.join("|")})`,
+    `(?:倾向|偏向)(?![和与跟及同、])(?:于[，,：:\\s]*|[：:\\s]*)[「『“"（(]*[^。！？!?；;，,：:]{0,6}(?:${names.join("|")})`,
     "u"
   );
   return pattern.test(because);
@@ -78,10 +78,18 @@ function pickHighestRisk(texts) {
   return first;
 }
 
-function extractCardQuotes(card) {
+function extractCardQuotes(card, includeTransitionEvidence) {
   const seen = new Set();
   const quotes = [];
-  for (const raw of [card?.text, card?.event?.quote, card?.later?.quote]) {
+  const sources = [
+    card?.text,
+    card?.event?.quote,
+    card?.later?.quote,
+    ...(includeTransitionEvidence
+      ? [card?.transition?.from_evidence, card?.transition?.to_evidence, card?.transition?.evidence]
+      : [])
+  ];
+  for (const raw of sources) {
     const text = plainExcerpt(raw);
     if (!text || seen.has(text)) continue;
     seen.add(text);
@@ -95,25 +103,28 @@ function normalizeCard(raw) {
   const id = typeof raw.id === "string" ? raw.id.trim() : "";
   const path = raw.path === "a" || raw.path === "b" ? raw.path : null;
   if (!id || !path) return null;
-  const quotes = extractCardQuotes(raw);
+
+  let transition = null;
+  if (raw.transition && typeof raw.transition === "object" && !Array.isArray(raw.transition)) {
+    const from = raw.transition.from === "a" || raw.transition.from === "b" ? raw.transition.from : null;
+    const to = raw.transition.to === "a" || raw.transition.to === "b" ? raw.transition.to : null;
+    if (from && to && from !== to) {
+      const summary = cleanInputText(raw.transition.summary, 160) || null;
+      transition = {
+        from,
+        to,
+        ...(summary ? { summary } : {})
+      };
+    }
+  }
+
+  const quotes = extractCardQuotes(raw, Boolean(transition));
   if (!quotes.length) return null;
 
   const author = plainExcerpt(raw.author) || "知乎用户";
   const role = plainExcerpt(raw.role) || null;
   const yearNum = Number(raw.year);
   const year = Number.isInteger(yearNum) && yearNum >= 1990 && yearNum <= 2100 ? yearNum : null;
-
-  let transition = null;
-  if (raw.transition && typeof raw.transition === "object" && !Array.isArray(raw.transition)) {
-    const from = raw.transition.from === "a" || raw.transition.from === "b" ? raw.transition.from : null;
-    const to = raw.transition.to === "a" || raw.transition.to === "b" ? raw.transition.to : null;
-    const summary = cleanInputText(raw.transition.summary, 160) || null;
-    transition = {
-      ...(from ? { from } : {}),
-      ...(to ? { to } : {}),
-      ...(summary ? { summary } : {})
-    };
-  }
 
   return { id, path, author, role, year, quotes, transition };
 }
@@ -129,14 +140,9 @@ function toSpeakerCard(card) {
 }
 
 function toRaisedCard(card, pathNames) {
-  const fromName = card.transition?.from ? pathNames[card.transition.from] : null;
-  const toName = card.transition?.to ? pathNames[card.transition.to] : null;
-  const switched = fromName && toName
-    ? `从${fromName}换到${toName}`
-    : (fromName ? `从${fromName}换路` : (toName ? `换到${toName}` : "中途换过路"));
   return {
     ...toSpeakerCard(card),
-    switched
+    switched: `从${pathNames[card.transition.from]}换到${pathNames[card.transition.to]}`
   };
 }
 
