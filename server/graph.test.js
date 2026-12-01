@@ -159,6 +159,67 @@ test("改道用对齐器恢复标点后仍拒收跳过否定词的片段", () =>
   assert.equal(verifyDualTransition(raw, from + to, outline), null);
 });
 
+test("改道原话要求问号位置一致，问号对不上时找下一处，合格命中跳过否定仍整条丢弃", () => {
+  const from = "我之前在上海做了三年产品经理。";
+  const summary = "从上海辞职回老家工作";
+  const check = (body, toEvidence) => verifyDualTransition({
+    from: "a", to: "b", summary, from_evidence: from, to_evidence: toEvidence
+  }, from + body, outline);
+  const keep = (toEvidence) => ({
+    from: "a", to: "b", summary, evidence: null, from_evidence: from, to_evidence: toEvidence
+  });
+
+  // 工单 BE-1 返工 7 第 1 条表格六行原样断言
+  assert.equal(check("我后来辞职了。回老家工作？我从没考虑过。", "我后来辞职了，回老家工作。"), null);
+  assert.equal(check("回老家工作？我从没考虑过。", "回老家工作"), null);
+  assert.equal(check("回老家工作了吗？我从没考虑过。", "回老家工作"), null);
+  assert.deepEqual(
+    check("我搬回老家,在县城教书？那是他们的猜测。去年我真的搬回老家,在县城教书。", "搬回老家，在县城教书。"),
+    keep("去年我真的搬回老家,在县城教书。")
+  );
+  assert.deepEqual(
+    check("回老家工作？我从没考虑过。去年我还是回老家工作了。", "回老家工作"),
+    keep("去年我还是回老家工作了。")
+  );
+  assert.deepEqual(
+    check("我想回老家,可是能找到什么工作？", "我想回老家"),
+    keep("我想回老家,可是能找到什么工作？")
+  );
+
+  // 第一处问号合格的命中如果跳过否定词，整条丢弃，不再往后找
+  assert.equal(check("回老家工作？我从没考虑过。我并没有回老家工作。去年我还是回老家工作了。", "回老家工作"), null);
+  // 命中后的引号、括号、空格跳过不算标点
+  assert.equal(check("他说“回老家工作”？我从没考虑过。", "回老家工作"), null);
+  assert.equal(check("回老家工作（今年）？我从没考虑过。", "回老家工作"), null);
+  assert.equal(check("回老家工作 ？我从没考虑过。", "回老家工作"), null);
+});
+
+test("改道标点宽容命中补句末标点超 240 字且不补已在句界时不补，结尾为问号仍不丢问号", () => {
+  const from = "我在上海做了四年软件开发。";
+  const body = "我辞职回了老家," + "教书育人".repeat(58);
+  assert.equal([...body].length, 240);
+  const candidate = body.replace(",", "，");
+  const raw = { from: "a", to: "b", summary: "从上海辞职回老家教书", from_evidence: from, to_evidence: candidate };
+  assert.deepEqual(
+    verifyDualTransition(raw, `${from}${body}。`, outline),
+    { ...raw, evidence: null, to_evidence: body }
+  );
+  assert.equal(verifyDualTransition(raw, `${from}${body}？`, outline), null);
+  assert.equal(verifyDualTransition({ ...raw, to_evidence: `${candidate}？` }, `${from}${body}？`, outline), null);
+});
+
+test("改道逐字命中优先于标点宽容，避免被前文否定句拦截", () => {
+  const from = "我之前在上海做了三年产品经理。";
+  const excerpt = `${from}我并没有说我搬回老家,在县城教书。去年我真的搬回老家， 在县城教书。`;
+  const raw = {
+    from: "a", to: "b", summary: "从上海搬回老家教书",
+    from_evidence: from, to_evidence: "搬回老家，  在县城教书。"
+  };
+  assert.deepEqual(verifyDualTransition(raw, excerpt, outline), {
+    ...raw, evidence: null, to_evidence: "去年我真的搬回老家， 在县城教书。"
+  });
+});
+
 test("旧图谱条件和变数丢弃删掉否定词后才找到的次优证据", () => {
   const text = "我读博第二年开始跟师兄一起写论文，当时每周需要交一篇阅读笔记。";
   const negative = "我并不---信任这位导师，组里很多事情他都交给师兄师姐拿主意。";
@@ -333,6 +394,16 @@ test("预置装载只显示工单列出的改道者，城市剔除北漂的稳�
   const removed = city.cards.find(({ author }) => author === "北漂的稳妈");
   assert.equal(removed.transition, null);
   assert.ok(!city.graph.edges.some(({ source, target }) => source === removed.id && target === "switched"));
+});
+
+test("预置考研路口考拉带反问结尾的起点原句完整保留", async () => {
+  const { prepared } = await loadPrepared();
+  const exam = prepared.get("exam");
+  const koala = exam.cards.find(({ author }) => author === "考拉");
+  const expectedFrom = "然后我就成了一家大公司里的外包员工，带着对未来的忐忑，我踏入了职场之中，我明白我是想考研的，于是在工作之余，我会用尽时间学习，我报考了一所211，可是我还是不明白我在为了什么努力，我想找到一个理由，一个能让我去继续考研的理由，但是我真的找不到，难道上岸=成功吗？";
+  assert.equal(koala?.transition?.from_evidence, expectedFrom);
+  assert.ok(koala.transition.from_evidence.endsWith("难道上岸=成功吗？"));
+  assert.equal(exam.map.transitions.find(({ author }) => author === "考拉")?.from_evidence, expectedFrom);
 });
 
 test("mergeGraphPatch 稳定去重、保留原节点并长出一组可达的新边", async () => {

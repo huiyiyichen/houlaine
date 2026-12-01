@@ -2187,6 +2187,25 @@ test("离线重排在西柚的一个端点原句缺失时保留旧单段", async
   assert.deepEqual(refresh(), { ...legacy, from_evidence: null, to_evidence: null });
 });
 
+test("离线重排在西柚只有终点原句缺失时保留旧单段", async () => {
+  const preset = presets.find(({ id }) => id === "city");
+  const payload = JSON.parse(await readFile(new URL("../cache/crossroads/city.json", import.meta.url), "utf8"));
+  const tags = preset.questions.flatMap(({ options }) => options.map(({ tag }) => tag).filter(Boolean));
+  const assessment = payload.assessments.find(({ key }) => key === "article:1926207513411424927");
+  const { from_evidence: _from, to_evidence: _to, ...legacy } = assessment.transition;
+  assessment.transition = legacy;
+  const source = payload.sources.find(({ AuthorName }) => AuthorName === "西柚");
+  const oldTo = "如今，我已回到我的家乡三年，今年刚结婚，工作在乡镇体制内";
+  const newTo = "现在我回老家生活三年了，今年刚结婚，平时在县城单位上班";
+  assert.ok(source.ContentText.includes(oldTo) && assessment.quote.includes(oldTo));
+  source.ContentText = source.ContentText.replace(oldTo, newTo);
+  assessment.quote = assessment.quote.replace(oldTo, newTo);
+  const checked = enrichSnapshot(preset, payload, tags, { local: true })
+    .assessments.find(({ key }) => key === assessment.key);
+  assert.equal(checked.quote, assessment.quote);
+  assert.deepEqual(checked.transition, { ...legacy, from_evidence: null, to_evidence: null });
+});
+
 test("离线重排找到西柚的双端却跳过否定词时丢掉改道", async () => {
   const preset = presets.find(({ id }) => id === "city");
   const payload = JSON.parse(await readFile(new URL("../cache/crossroads/city.json", import.meta.url), "utf8"));

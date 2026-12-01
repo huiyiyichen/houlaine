@@ -30,10 +30,10 @@ export function plainExcerpt(value) {
     .replace(/\s+/gu, " ").trim();
 }
 
-export function verifiedQuote(source, quote, minimum = 30, { alreadyPlain = false } = {}) {
-  const text = alreadyPlain ? quote : plainExcerpt(quote);
+export function verifiedQuote(source, quote, minimum = 30) {
+  const text = plainExcerpt(quote);
   if (Array.from(text).length < minimum || /<[^>]*>/.test(text) || QUOTE_SEPARATOR.test(text)) return null;
-  const excerpt = alreadyPlain ? source : plainExcerpt(source);
+  const excerpt = plainExcerpt(source);
   for (let start = excerpt.indexOf(text); start !== -1; start = excerpt.indexOf(text, start + 1)) {
     if (!text || quoteEdgesAvoidSeparators(excerpt, start, start + text.length)) return text;
   }
