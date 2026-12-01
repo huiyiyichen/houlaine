@@ -1,10 +1,10 @@
 # BE-3a 返工第 1 轮：误杀、漏放、同步卡死
 
-- 执行：后端甲（续接 BE-3a 原会话）
-- 依赖：BE-1 通过并合入 `dev`、再合进本分支后才派（引文规则要直接用新的 `verify.js`）
-- 先读：`docs/工单/通用要求.md`、`CLAUDE.md`、`docs/13` 第 4.2、4.4 节（4.4 这次改过）
-- 工作目录挪到了 `D:\作业\知乎黑客松\.worktrees\be-3a`。一律用相对路径。
-- 只改 `server/ai-check.js` 和 `server/ai-check.test.js`。不执行任何 git 写命令。
+- 执行：后端乙（agy 新会话，12/1 改派）。现有代码是另一个会话写的，先完整读 `server/ai-check.js`、它的测试和 `docs/13` 4.4，再动手改。
+- 依赖：不等数据层合并。引文句界用本分支里 `server/verify.js` 的 `sentenceAligned`、`plainExcerpt`（接口不变）；数据层合并后总控把新版合进来重跑测试。
+- 先读：`docs/工单/通用要求.md`、`CLAUDE.md`、`docs/13` 第 4.2、4.4 节（4.4 这几天改过）
+- 工作目录：`.worktrees/be-3a`。一律用相对路径。
+- 只改 `server/ai-check.js` 和 `server/ai-check.test.js`。你没有终端权限，测试（包括性能用例）由总控跑。不执行任何 git 命令。
 
 ## 为什么返工
 
