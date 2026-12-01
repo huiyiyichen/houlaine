@@ -276,6 +276,13 @@ test("圆桌常见说法放行（角色名后接路名或话题），“本人�
   }
 });
 
+test("“过半年、超过半个月”是时长，不当统计口吻；“过半的人”照拦", () => {
+  const card = { id: "c", author: "沈默", text: "实验停摆了整整半年，又拖了半个月。" };
+  const run = (text) => checkAiText({ id: "gb", text, refs: ["c"], requireRefs: false }, { cards: [card], userText: "" });
+  for (const text of ["沈默的实验断过半年。", "沈默拖了超过半个月。"]) assert.deepEqual(run(text), { ok: true, problems: [] }, text);
+  for (const text of ["过半的人都换了方向。", "超过半数的人后悔。"]) assert.equal(run(text).ok, false, text);
+});
+
 test("第一人称、角色名、页面标签、作者同名豁免、英文 I/we 与身份声明边界", () => {
   const xuming = { id: "xm", author: "许明", text: "工作两年后才回去读博，导师本人也不催打卡。" };
   const linyuan = { id: "ly", author: "林远", text: "读博期间很看重自我提升，摸爬滚打了五年。" };
