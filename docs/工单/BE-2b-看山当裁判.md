@@ -1,6 +1,6 @@
 # BE-2b：看山当裁判、看得到全部；AI 一律不说“我”
 
-- 执行：后端乙（agy，接着圆桌返工 6 那个会话）。这不是返工，是用户 12/1 改了设计。
+- 执行：后端乙（agy，开新会话）。这不是返工，是用户 12/1 改了设计。
 - 先读：本工单；`docs/13` 第 4.3 节“圆桌”“看山带路”和第 4.4 节第 6 条（今天改过）；新文件 `server/ai-roles.js`；现在的 `server/debate.js`、`server/guide.js` 和它们的测试。
 - 工作目录：`.worktrees/be-2b`，一律用相对路径。
 - 只改 `server/debate.js`、`server/debate.test.js`、`server/guide.js`、`server/guide.test.js`，以及 `server/later.js` 里给模型的提示词（只改提示词文字，不改逻辑）。`server/ai-roles.js` 只读。
