@@ -213,7 +213,8 @@ test("工单返工3：必须放行清单（17句逐句断言）", () => {
   expectPass("r3p10", "阿麦，你举的那位当年读博时导师不管，和提问者一样吗？");
   expectPass("r3p11", "阿麦举的那位当年读博时导师也不管。");
   expectPass("r3p12", "自我怀疑很正常，别急着否定自己。");
-  expectPass("r3p13", "林远本人也说过导师不催。");
+  // 页面上 AI 提到的名字都来自卡片；“本人”只认卡片作者名和称谓。
+  expectPass("r3p13", "林远本人也说过导师不催。", { refs: ["lyc"] }, { cards: [{ id: "lyc", author: "林远", text: "导师从不催打卡。" }], userText: "" });
   expectPass(
     "r3p14",
     "按你说的情况，看山更倾向回老家工作这条路，主要因为陈安回去后更稳。",
@@ -260,6 +261,19 @@ test("工单返工3：必须拦住清单（15句逐句断言，校验具体问�
   expectBlockExact("r3b13", "每十个应届生里，就有三个考研。", "含统计口吻");
   expectBlockExact("r3b14", "30%的人第二年就能涨工资。", "含统计口吻", { refs: ["ly30"], requireRefs: true }, { cards: [linyuan30], userText: "" });
   expectBlockExact("r3b15", "十个人里：至少有八个能按时毕业。", "含统计口吻");
+});
+
+test("圆桌常见说法放行（角色名后接路名或话题），“本人”自称和百分数指一群人照拦", () => {
+  const card = { id: "c", author: "沈默", text: "入职第一年底薪涨了20%。" };
+  const check = (text) => checkAiText({ id: "rt", text, refs: ["c"], requireRefs: false }, { cards: [card], userText: "" });
+  for (const text of [
+    "阿岚读博这边先说一句。", "阿麦辞职创业这边补一句。", "阿麦考公这边的担心是节奏。", "看山考研和考公都不建议急着定。",
+    "看山出国这条路只看过两段经历。", "看山算了算两边的研发经历，分歧在节奏。", "看山是担心你把算法岗想得太轻松。",
+    "看山是想提醒你先问问同行。", "看山做过对照，分歧在导师。"
+  ]) assert.deepEqual(check(text), { ok: true, problems: [] }, text);
+  for (const text of ["尤其本人更清楚这里面的门道。", "与其本人硬扛，不如先问清楚。", "周末本人把两边又看了一遍。", "宁愿本人多说一句。", "底薪涨了20%的同龄人不少。", "看山毕竟读过博。"]) {
+    assert.equal(check(text).ok, false, text);
+  }
 });
 
 test("第一人称、角色名、页面标签、作者同名豁免、英文 I/we 与身份声明边界", () => {
