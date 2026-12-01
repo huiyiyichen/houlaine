@@ -10,7 +10,6 @@ import { createAuth, parseCookies } from "./auth.js";
 import { presets } from "./presets.js";
 import { loadPrepared } from "./prepared.js";
 import { buildJourney, expandBranch, hasExplicitBinaryChoice, understand, validateSituation } from "./journey.js";
-import { carryTransitionSources } from "./graph.js";
 import { askKanshan, sanitizeChatProfile, sanitizeHistory, sanitizeJourneyContext, validateChatQuestion } from "./chat.js";
 import { interview, draft, nextQuestion, suggestQuestions } from "./later.js";
 import { screenRisk } from "./risk.js";
@@ -433,7 +432,6 @@ export async function createApp({
     // Reserve a slot before awaiting, then merge each result into the latest journey.
     const task = Promise.resolve(entry.expandQueue).then(async () => {
       const currentJourney = entry.result ?? structuredClone(preset);
-      if (!entry.result) carryTransitionSources(preset.cards, currentJourney.cards);
       const { addedCards, cards, graph, map, gaps } = await expandBranch(currentJourney, input, {
         zhihu, llm, signal: AbortSignal.timeout(45000)
       });

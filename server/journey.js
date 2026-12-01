@@ -1,12 +1,12 @@
 import { alignEvidence, alignQuote } from "./aligner.js";
 import { AppError } from "./errors.js";
-import { buildGraph, carryTransitionSources, inferOutcome, mergeGraphPatch, verifyDualTransition } from "./graph.js";
+import { buildGraph, inferOutcome, mergeGraphPatch, verifyDualTransition } from "./graph.js";
 import { stageNames, undatedStageName } from "./presets.js";
 import { rankSources } from "./ranker.js";
 import { boundaries, enforceRisk, screenRisk } from "./risk.js";
 import { buildTree, groupByStage } from "./tree.js";
 import {
-  cutsNegationAtWhitespace, endsAtSentenceSeparator, expandToSentence, plainExcerpt, QUOTE_SEPARATOR, quoteContextRange,
+  cutsNegationAtWhitespace, endsAtSentenceSeparator, expandToSentence, hasSkippedNegation, plainExcerpt, QUOTE_SEPARATOR, quoteContextRange,
   sentenceCount, verifiedQuote, zhihuUrl
 } from "./verify.js";
 import { normalizeSources } from "./zhihu.js";
@@ -84,15 +84,15 @@ const statistical =
 const FORBIDDEN_COPY_RE = /答主|KOL|决策点|时间线|对比|报告|总结|已验证|可信/u;
 
 const KEYBOARD_SMASH_RE = /(?:asdf|sdfg|dfgh|fghj|ghjk|hjkl|qwer|zxcv|xcvb|cvbn|vbnm|abcd|efgh|ijkl|mnop|qrst|uvwx)/;
-const REGRET_TERM_RE = /后悔|遗憾|懊悔|悔恨|追悔|悔不当初|悔死|很悔|太悔|真悔|挺悔|悔了/gu;
+const REGRET_TERM_RE = /后悔|遗憾|懊悔|悔恨|追悔|悔不当初|悔死|很悔|太悔|真悔|挺悔|悔了|肠子都悔青/gu;
 const REGRET_STRONG_PHRASE_RE =
-  /(?:再来一次|再选一次|重来(?:一次)?|再给我一次机会).{0,6}(?:肯定|绝对|一定|真的?)?(?:(?:绝不|决不|不会|不再)(?!后悔|遗憾|会后悔|留遗憾)|不(?!(?:会)?(?:后悔|遗憾|留遗憾))(?:选|去|读|考|干|走|留|回|做|来|辞|进))|肠子都悔青/u;
+  /(?:再来一次|再选一次|重来(?:一次)?|再给我一次机会).{0,6}(?:肯定|绝对|一定|真的?)?(?:(?:绝不|决不|不会|不再)(?!后悔|遗憾|会后悔|留遗憾)|不(?!(?:会)?(?:后悔|遗憾|留遗憾))(?:选|去|读|考|干|走|留|回|做|来|辞|进))/u;
 const REGRET_REVERSED_RE =
   /(?:当时|当初|那时候|一开始|起初|头(?:一|两)?年|曾经).{0,6}后悔.{0,24}(?:现在|如今|后来|现在看|回头看|今天).{0,8}(?:不|没|并不|早就不|完全不|一点也不|绝不|毫不)后悔/gu;
 const REGRET_HYPOTHETICAL_CLAUSE_RE =
   /(?:怕|害怕|生怕|担心|免得|以免|省得).{0,6}(?:后悔|遗憾)|(?:如果当初|要是当初|当初|当时).{0,8}(?:觉得|以为|认为|怕|担心)?.{0,6}(?:不|没).{0,14}(?:会|就|可能)?(?:后悔|遗憾)|(?:觉得|以为)不.{0,12}(?:会|就)(?:后悔|遗憾)/u;
 const REGRET_NEGATION_PREFIX_RE =
-  /(?:不曾|未曾|并未|从未|从不|绝不|决不|毫不|毫无|谈不上|算不上|说不上|不至于|不会|不必|不用|未必|不一定|不留|没什么|没有什么|没有|没|不|无|未|是否|会不会|有没有|怕|担心|免得|以免|省得)(?:太|很|多|怎么|那么|这么|什么|啥|多少|一点|一丝|半点|丝毫|任何|特别|非常|觉得|感到|感觉|认为|会|能|可能|应该|要|想|值得|好|留|留下|有|是|算|过于|的){0,3}$/u;
+  /(?:从不|毫不|毫无|谈不上|算不上|说不上|不至于|不必|不用|未必|不一定|不留|没什么|没|不|无|未|是否|怕|担心|免得|以免|省得)(?:太|很|多|怎么|那么|这么|什么|啥|多少|一点|一丝|半点|丝毫|任何|特别|非常|觉得|感到|感觉|认为|会|能|可能|应该|要|想|值得|好|留|留下|有|是|算|过于|的){0,3}$/u;
 const REGRET_QUESTION_AFTER_RE = /^(?:吗|么|呢|没|不后悔|\?|？)/u;
 
 const SEARCH_CONCURRENCY = 3;
@@ -163,14 +163,16 @@ export function validateSituation(situation) {
 export function hasAffirmativeRegret(text) {
   if (typeof text !== "string" || !text) return false;
   const effectiveText = text.replace(REGRET_REVERSED_RE, " ");
-  for (const { 0: clause, index } of effectiveText.matchAll(/[^，,。！？!?;；\n]+/gu)) {
+  for (const { 0: clause, index } of effectiveText.matchAll(/[^。！？!?…；;~～，,：:\n]+/gu)) {
     if (!clause.trim()) continue;
     if (REGRET_STRONG_PHRASE_RE.test(clause)) return true;
     if (REGRET_HYPOTHETICAL_CLAUSE_RE.test(clause)) continue;
     for (const match of clause.matchAll(REGRET_TERM_RE)) {
       const before = clause.slice(Math.max(0, match.index - 12), match.index);
       const after = clause.slice(match.index + match[0].length);
-      if (REGRET_NEGATION_PREFIX_RE.test(before) || cutsNegationAtWhitespace(effectiveText, index + match.index)) continue;
+      const start = index + match.index;
+      if (REGRET_NEGATION_PREFIX_RE.test(before) || hasSkippedNegation(effectiveText, start) ||
+          cutsNegationAtWhitespace(effectiveText, start)) continue;
       if (REGRET_QUESTION_AFTER_RE.test(after)) continue;
       return true;
     }
@@ -764,17 +766,18 @@ function mapEntry(entry, cardsById, path) {
   return { text: value, from: from.slice(0, 4) };
 }
 
-export function verifyTransition(rawTransition, source, outline) {
+export function verifyTransition(rawTransition, source, outline, { prepared = false } = {}) {
   if (!rawTransition || typeof rawTransition !== "object") return null;
+  if (!prepared && (!rawTransition.from_evidence || !rawTransition.to_evidence)) return null;
   const from = resolvePathKey(rawTransition.from, outline);
   const to = resolvePathKey(rawTransition.to, outline);
   const summary = plainExcerpt(rawTransition.summary).slice(0, 60);
   if (Array.from(summary).length < 4 || statistical.test(summary) || FORBIDDEN_COPY_RE.test(summary)) return null;
   const transition = verifyDualTransition({ ...rawTransition, from, to, summary }, source.excerpt, outline,
-    { minimumEvidence: MIN_TRANSITION_EVIDENCE_LENGTH });
+    { minimumEvidence: MIN_TRANSITION_EVIDENCE_LENGTH, excerptIsPlain: true });
   if (!transition) return null;
   if ([transition.evidence, transition.from_evidence, transition.to_evidence]
-    .some((text) => text && (statistical.test(text) || isThirdPartyNarration(text)))) return null;
+    .some((text) => text && isThirdPartyNarration(text))) return null;
   return transition;
 }
 
@@ -974,7 +977,7 @@ function collectVerifiedCards(
     }
     const role = sanitizeBadge(source.badge) || sanitizeRoleFromText(source.excerpt, assessment.role_from_text);
     const clippedTags = unique(list(assessment.tags).filter((tag) => tags.includes(tag)));
-    const transition = verifyTransition(assessment.transition, source, outline);
+    const transition = verifyTransition(assessment.transition, source, outline, { prepared });
     verifiedCards.push({
       id: source.key.replace(":", "-"), path, stage, text, span,
       ...cardQuoteContext(excerpt, aligned),
@@ -1004,7 +1007,7 @@ function indexSourcesByCardId(sources) {
 }
 
 function omitEmptyTransitions(cards) {
-  return carryTransitionSources(cards, cards.map(({ transition, ...card }) => transition ? { ...card, transition } : card));
+  return cards.map(({ transition, ...card }) => transition ? { ...card, transition } : card);
 }
 
 export function assembleJourney(

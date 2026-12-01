@@ -410,14 +410,7 @@
         "收入开销",
         "长期生活"
       ],
-      "transition": {
-        "from": "b",
-        "to": "a",
-        "summary": "告别十年南宁生活赴京打拼，八年搬家六次后买房安家",
-        "evidence": "2018年3月31日，我发了一条朋友圈：告别十年的南宁，奔赴帝都。",
-        "from_evidence": "2018年3月31日，我发了一条朋友圈：告别十年的南宁，奔赴帝都。",
-        "to_evidence": "终于在2025年，我们买入了在北京的第一套房子。"
-      },
+      "transition": null,
       "span": {
         "start": 0,
         "end": 168
@@ -853,7 +846,14 @@
         "长期生活"
       ],
       "role_from_text": "乡镇体制内",
-      "transition": null,
+      "transition": {
+        "from": "a",
+        "to": "b",
+        "summary": "在深圳做跨境电商后回老家小县城进入乡镇体制内",
+        "evidence": "今年我29岁。三年前，我从深圳回到了老家小县城。",
+        "from_evidence": "2019年毕业后，我分别在成都和深圳上过班，但都是从事的是跨境电商，亚马逊运营的工作，薪资水平算是中等吧，22年在深圳上班平均月薪1w左右。",
+        "to_evidence": "如今，我已回到我的家乡三年，今年刚结婚，工作在乡镇体制内，每天半小时通勤往返，过着稳定且踏实的生活。"
+      },
       "span": {
         "start": 96,
         "end": 247
@@ -1726,13 +1726,6 @@
       },
       {
         "layer": "card_to_outcome",
-        "source": "answer-2010712229671096443",
-        "target": "switched",
-        "path": "a",
-        "weight": 1
-      },
-      {
-        "layer": "card_to_outcome",
         "source": "article-1935653604158584165",
         "target": "regret",
         "path": "b",
@@ -1748,6 +1741,13 @@
       {
         "layer": "card_to_outcome",
         "source": "answer-2082208493252227852",
+        "target": "switched",
+        "path": "b",
+        "weight": 1
+      },
+      {
+        "layer": "card_to_outcome",
+        "source": "article-1926207513411424927",
         "target": "switched",
         "path": "b",
         "weight": 1

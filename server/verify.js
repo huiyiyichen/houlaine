@@ -6,6 +6,15 @@ const WORD_CHAR = /[\p{L}\p{N}]/u;
 const LATIN_OR_NUMBER = /[\p{Script=Latin}\p{N}]/u;
 const NEGATION = /[不没未别无非勿莫]/u;
 export const QUOTE_SEPARATOR = /([-=_*·—－])\1{2,}/u;
+const SKIPPED_NEGATION = /并没|并未|并不|并非|没有|没能|没打算|没想(?!到)|没考虑|不打算|不想|不是(?!一般)|从未|从没|从来没|从来不|未曾|不曾|绝不|决不|不会|无法|没法|不敢|没敢|舍不得|没舍得/u;
+
+export function hasSkippedNegation(excerpt, start) {
+  let left = start;
+  while (left > 0 && !CLAUSE_PUNCTUATION.test(excerpt[left - 1])) left--;
+  const prefix = excerpt.slice(left, start).replace(/\s+/gu, "")
+    .replace(new RegExp(QUOTE_SEPARATOR, "gu"), "");
+  return SKIPPED_NEGATION.test(prefix);
+}
 
 export function plainExcerpt(value) {
   if (typeof value !== "string") return "";

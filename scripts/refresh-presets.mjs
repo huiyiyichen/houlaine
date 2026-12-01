@@ -963,7 +963,7 @@ function funnelCounts(scope, searchKeys, rounds, verified, kept) {
   };
 }
 
-function enrichSnapshot(preset, payload, allowedTags, { local = false } = {}) {
+export function enrichSnapshot(preset, payload, allowedTags, { local = false } = {}) {
   const sources = normalizeSources(payload.sources);
   const sourcesById = new Map(sources.map((source) => [source.key.replace(":", "-"), source]));
   const cards = payload.assessments.map((assessment) => {
@@ -974,10 +974,12 @@ function enrichSnapshot(preset, payload, allowedTags, { local = false } = {}) {
     if (!aligned || aligned.text !== quote) throw new Error(`${preset.id}/${key} 原话未通过逐字核对`);
 
     const previous = assessment.transition;
-    const endpoints = local && previous && LOCAL_TRANSITION_ENDPOINTS[key];
+    const endpoints = local && previous && previous.from_evidence == null && previous.to_evidence == null
+      && LOCAL_TRANSITION_ENDPOINTS[key];
     const transitionInput = endpoints
       ? { ...previous, from_evidence: endpoints[0], to_evidence: endpoints[1] } : previous;
-    const transition = verifyTransition(transitionInput, source, preset);
+    const transition = verifyTransition(transitionInput, source, preset, { prepared: local })
+      ?? (endpoints ? verifyTransition(previous, source, preset, { prepared: true }) : null);
     if (transition && transition.to !== path) throw new Error(`${preset.id}/${key} 改道终点与路线不一致`);
 
     return {

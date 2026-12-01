@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { sentenceAligned as referenceSentenceAligned } from "../scripts/dev/tree-spec-phd.mjs";
-import { buildGraph, carryTransitionSources, inferOutcome, mergeGraphPatch, OUTCOMES, verifyDualTransition } from "./graph.js";
+import { buildGraph, inferOutcome, mergeGraphPatch, OUTCOMES, verifyDualTransition } from "./graph.js";
 import { assembleJourney } from "./journey.js";
 import { loadPrepared } from "./prepared.js";
 import { presets, stageNames } from "./presets.js";
@@ -181,19 +181,64 @@ test("改道探针的否定句不能被切成肯定证据", () => {
     from_evidence: "信任这位导师，组里很多事情他都交给师兄师姐拿主意", to_evidence: "搬回老家，" };
   assert.equal(verifyDualTransition(raw, unsafe + denial, outline), null);
   const unseparated = "我原本一直留在上海工作，平时下班还要赶地铁回住处。";
-  assert.deepEqual(verifyDualTransition({ ...raw, from_evidence: "一直留在上海工作" }, unseparated + denial, outline), {
-    from: "a", to: "b", summary: "从上海搬回老家", evidence: null,
-    from_evidence: unseparated, to_evidence: denial
-  });
+  // 终点片段跳过了同一小句的“并没有”，扩成整句后也不能证明改道。
+  assert.equal(verifyDualTransition({ ...raw, from_evidence: "一直留在上海工作" }, unseparated + denial, outline), null);
 });
 
-test("已核对改道跨两次增量合并仍使用卡片原摘要", async () => {
+test("改道拒绝三段中任何跳过同小句否定词的证据", () => {
+  const from = "我在上海做了四年软件开发。";
+  const to = "后来辞职回老家成了中学老师。";
+  const raw = { from: "a", to: "b", summary: "从上海搬回老家", from_evidence: from, to_evidence: to };
+  const cases = [
+    ["我并没有 搬回老家继续做原来的工作。", "搬回老家继续做原来的工作。"],
+    ["我并没有真的搬回老家，还是留在上海做原来的工作。", "搬回老家，"],
+    ["我并不--- 打心底 想搬回老家过日子。", "想搬回老家过日子"]
+  ];
+  for (const [denial, evidence] of cases) {
+    for (const field of ["evidence", "from_evidence", "to_evidence"]) {
+      assert.equal(verifyDualTransition({ ...raw, [field]: evidence }, from + to + denial, outline),
+        null, `${field} 跳过否定词：${denial}`);
+    }
+  }
+  const split = "我并---没 有 搬回老家继续做原来的工作。";
+  assert.equal(verifyDualTransition({ ...raw, evidence: cases[0][1] }, from + to + split, outline), null);
+});
+
+test("改道保留未跳过否定词的三个片段并补齐整句", () => {
+  const from = "我在上海做了四年软件开发。";
+  const raw = { from: "a", to: "b", summary: "从上海搬回老家", from_evidence: from };
+  for (const [whole, part] of [
+    ["没过多久我就辞职回了老家。", "辞职回了老家"],
+    ["二战没考上，直接工作了两年。", "直接工作了两年"],
+    ["没想到两年后我又辞职回了老家。", "辞职回了老家"],
+    ["辞职回了老家后我舍不得走。", "辞职回了老家"],
+    ["在上海不是一般的忙，但我还是辞职回了老家。", "辞职回了老家"],
+    ["在上海不是一般的忙我还是辞职回了老家。", "辞职回了老家"]
+  ]) {
+    assert.deepEqual(verifyDualTransition({ ...raw, to_evidence: part }, from + whole, outline),
+      { ...raw, evidence: null, to_evidence: whole }, whole);
+  }
+});
+
+test("改道用只解码一次的摘要同时匹配片段与扩句", () => {
+  const rawPrefix = "我整理档案时看到 &amp;amp;amp; 的旧写法。";
+  const from = "我在上海做了四年软件开发。";
+  const to = "后来辞职回老家成了中学老师，讲义上又遇到了&amp;amp;amp;的旧写法。";
+  const raw = { from: "a", to: "b", summary: "从上海搬回老家任教",
+    from_evidence: from, to_evidence: "辞职回老家成了中学老师，讲义上又遇到了&amp;amp;的旧写法" };
+  const onceDecoded = "后来辞职回老家成了中学老师，讲义上又遇到了&amp;amp;的旧写法。";
+  const expected = { ...raw, evidence: null, from_evidence: from, to_evidence: onceDecoded };
+  assert.deepEqual(verifyDualTransition(raw, rawPrefix + from + to, outline), expected);
+  assert.deepEqual(verifyDualTransition(expected, rawPrefix + from + to, outline), expected);
+});
+
+test("三个预置路口复制卡片后连续合并两次仍原样保留改道", async () => {
   const { prepared } = await loadPrepared();
   for (const preset of presets) {
     const journey = prepared.get(preset.id);
     const expected = journey.cards.filter(({ transition }) => transition).map(({ id, transition }) => [id, transition]);
     assert.ok(expected.length > 0);
-    let cards = carryTransitionSources(journey.cards, structuredClone(journey.cards));
+    let cards = structuredClone(journey.cards);
     let graph = journey.graph;
     for (const id of ["new1", "new2"]) {
       const text = "我换了新的住处，现在每天走路去上班，晚上经常在家自己做饭。";
@@ -206,6 +251,38 @@ test("已核对改道跨两次增量合并仍使用卡片原摘要", async () =>
       ({ cards, graph } = patched);
     }
   }
+});
+
+test("新增卡没有来源摘要时不能从卡片短引文复核改道", () => {
+  const from = "我在上海做了四年软件开发。";
+  const to = "后来辞职回老家成了中学老师。";
+  const transition = { from: "a", to: "b", summary: "从上海搬回老家任教",
+    evidence: null, from_evidence: from, to_evidence: to };
+  const added = card("teacher", "b", 1, from + to, [], { transition });
+  const input = { outline, existingCards: [], addedCards: [added] };
+  const withoutSource = mergeGraphPatch(input);
+  assert.deepEqual(withoutSource.addedCardIds, [added.id]);
+  assert.equal(withoutSource.cards[0].transition, null);
+  assert.equal(withoutSource.cards[0].outcome, null);
+  assert.deepEqual(mergeGraphPatch({ ...input, sourcesById: new Map([[added.id, from + to]]) }).cards[0].transition, transition);
+});
+
+test("预置装载只显示工单列出的改道者，城市剔除北漂的稳妈", async () => {
+  const { prepared } = await loadPrepared();
+  const expected = {
+    phd: ["汤圆子", "很菜的鸟", "啊啦啦", "夏庆"],
+    city: ["沪漂返乡银行人", "蔚蓝", "西柚"],
+    exam: ["GIS叮当", "泽风", "考拉", "Mole"]
+  };
+  for (const [id, authors] of Object.entries(expected)) {
+    const { cards, map } = prepared.get(id);
+    assert.deepEqual(cards.filter(({ transition }) => transition).map(({ author }) => author).sort(), authors.sort(), id);
+    assert.deepEqual(map.transitions.map(({ author }) => author).sort(), authors, id);
+  }
+  const city = prepared.get("city");
+  const removed = city.cards.find(({ author }) => author === "北漂的稳妈");
+  assert.equal(removed.transition, null);
+  assert.ok(!city.graph.edges.some(({ source, target }) => source === removed.id && target === "switched"));
 });
 
 test("mergeGraphPatch 稳定去重、保留原节点并长出一组可达的新边", async () => {
