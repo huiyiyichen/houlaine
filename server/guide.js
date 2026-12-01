@@ -66,17 +66,30 @@ function isValidTransition(transition) {
   return (from === "a" || from === "b") && (to === "a" || to === "b") && from !== to;
 }
 
-function detectRisk(parts) {
+function hasCrisisRisk(parts) {
   const items = parts.filter((part) => typeof part === "string" && part.trim());
-  if (!items.length) return null;
-  const candidates = items.length > 1 ? [...items, items.join("\n")] : items;
-  let nonCrisis = null;
-  for (const text of candidates) {
-    const risk = screenRisk(text);
-    if (risk === "crisis") return "crisis";
-    if (risk && !nonCrisis) nonCrisis = risk;
+  if (!items.length) return false;
+  for (const text of items) {
+    if (screenRisk(text) === "crisis") return true;
   }
-  return nonCrisis;
+  return items.length > 1 && screenRisk(items.join("\n")) === "crisis";
+}
+
+function extractRawHistory(rawHistory) {
+  if (!Array.isArray(rawHistory)) return [];
+  const valid = [];
+  for (const entry of rawHistory) {
+    if (!isPlainObject(entry)) continue;
+    const role = typeof entry.role === "string" ? entry.role.trim().toLowerCase() : "";
+    if (role !== "user" && role !== "assistant") continue;
+    const rawText = typeof entry.text === "string"
+      ? entry.text
+      : (typeof entry.content === "string" ? entry.content : "");
+    const text = cleanSingleLine(rawText);
+    if (!text) continue;
+    valid.push({ role, text });
+  }
+  return valid.slice(-MAX_GUIDE_HISTORY);
 }
 
 function buildUserText({ situation, concernLabels, userHistory, question }) {
@@ -349,22 +362,6 @@ export async function runGuide({
     throw new AppError("GUIDE_INPUT", "请选择提问或带路模式。", 400);
   }
 
-  let cleanQuestion = "";
-  let recentHistory = [];
-  if (mode === "ask") {
-    const trimmedQuestion = typeof question === "string"
-      ? question.replace(CONTROL_CHARS_RE, "").trim()
-      : "";
-    const questionLen = charLength(trimmedQuestion);
-    if (questionLen < MIN_QUESTION_LENGTH || questionLen > MAX_QUESTION_LENGTH) {
-      throw new AppError("CHAT_QUESTION_REQUIRED", "请用 2 到 300 字说说你想问看山的问题。", 400);
-    }
-    cleanQuestion = trimmedQuestion.replace(/\s+/gu, " ").trim();
-    recentHistory = sanitizeHistory(history).slice(-MAX_GUIDE_HISTORY);
-  }
-
-  if (signal?.aborted) return;
-
   let doneSent = false;
   const isAborted = () => Boolean(signal?.aborted);
   const emit = async (event) => {
@@ -377,7 +374,7 @@ export async function runGuide({
     await emit({ type: "done" });
   };
 
-  const rawSituation = isPlainObject(profile) ? cleanSingleLine(profile.situation, MAX_SITUATION_LENGTH) : "";
+  const fullSituation = isPlainObject(profile) ? cleanSingleLine(profile.situation) : "";
   const concernLabelByKey = new Map();
   if (Array.isArray(journey?.concerns)) {
     for (const item of journey.concerns) {
@@ -412,21 +409,54 @@ export async function runGuide({
     }
   }
 
-  const userHistoryTexts = recentHistory
-    .filter((entry) => entry.role === "user")
-    .map((entry) => entry.text);
+  const rawQuestionTrimmed = mode === "ask" && typeof question === "string"
+    ? question.replace(CONTROL_CHARS_RE, "").trim()
+    : "";
+  const rawUserHistoryTexts = mode === "ask"
+    ? extractRawHistory(history)
+      .filter((entry) => entry.role === "user")
+      .map((entry) => entry.text)
+    : [];
 
   const riskParts = mode === "ask"
-    ? [cleanQuestion, rawSituation, ...concernLabels, ...rawConcernKeys, ...userHistoryTexts]
-    : [rawSituation, ...concernLabels, ...rawConcernKeys];
-  const risk = detectRisk(riskParts);
-  if (risk) {
+    ? [rawQuestionTrimmed, fullSituation, ...concernLabels, ...rawConcernKeys, ...rawUserHistoryTexts]
+    : [fullSituation, ...concernLabels, ...rawConcernKeys];
+
+  // 危机类先于长度检查：超长问题、处境或历史里含轻生念头也要立刻返回求助边界
+  if (hasCrisisRisk(riskParts)) {
+    if (isAborted()) return;
     return await finish({
       type: "boundary",
       boundary: {
         code: "TOPIC_BOUNDARY",
-        risk,
-        message: boundaries[risk]
+        risk: "crisis",
+        message: boundaries.crisis
+      }
+    });
+  }
+
+  let cleanQuestion = "";
+  let recentHistory = [];
+  if (mode === "ask") {
+    const questionLen = charLength(rawQuestionTrimmed);
+    if (questionLen < MIN_QUESTION_LENGTH || questionLen > MAX_QUESTION_LENGTH) {
+      throw new AppError("CHAT_QUESTION_REQUIRED", "请用 2 到 300 字说说你想问看山的问题。", 400);
+    }
+    cleanQuestion = rawQuestionTrimmed.replace(/\s+/gu, " ").trim();
+    recentHistory = sanitizeHistory(history).slice(-MAX_GUIDE_HISTORY);
+  }
+
+  if (isAborted()) return;
+
+  // 健康、理财、法律类按截断前的合起来全文判，使处境里的职业语境豁免生效
+  const nonCrisisRisk = screenRisk(riskParts.filter(Boolean).join("\n"));
+  if (nonCrisisRisk) {
+    return await finish({
+      type: "boundary",
+      boundary: {
+        code: "TOPIC_BOUNDARY",
+        risk: nonCrisisRisk,
+        message: boundaries[nonCrisisRisk]
       }
     });
   }
@@ -440,7 +470,12 @@ export async function runGuide({
     return await finish({ type: "unavailable", reason: "model-unavailable" });
   }
 
-  const redactedSituation = rawSituation ? redactPii(rawSituation) : "";
+  const userHistoryTexts = recentHistory
+    .filter((entry) => entry.role === "user")
+    .map((entry) => entry.text);
+  const redactedSituation = fullSituation
+    ? cleanSingleLine(redactPii(fullSituation), MAX_SITUATION_LENGTH)
+    : "";
   const redactedQuestion = mode === "ask" ? redactPii(cleanQuestion) : "";
   const userText = buildUserText({
     situation: redactedSituation,

@@ -1037,3 +1037,434 @@ describe("interview & nextQuestion - 带 pin 按缺口提问", () => {
     assert.equal(twentyChars.questions[0], `走到${"博".repeat(20)}这一步时，你那边发生了什么？`);
   });
 });
+
+describe("BE-4 返工 1 - 采访归因、首问固定、严格引号、职业语境与超长输出性能", () => {
+  test("1. 带 pin 时第一问一律用固定问法并丢弃模型首问，第二、三问可用模型的；不过检查则整组退回固定问法", async () => {
+    const res = await interview(
+      { title: "读博还是工作", choice: "读博", pin: { label: "论文发不出来" } },
+      {
+        ready: true,
+        async json() {
+          return {
+            questions: [
+              "当初是什么让你决定继续读博？",
+              "这几年走下来，哪件事是你当初完全没想到的？",
+              "如果现在有人站在同样路口，你最想提醒他提前弄清什么？"
+            ]
+          };
+        }
+      }
+    );
+    assert.equal(res.generatedByAi, true);
+    assert.deepEqual(res.questions, [
+      "走到论文发不出来这一步时，你那边发生了什么？",
+      "这几年走下来，哪件事是你当初完全没想到的？",
+      "如果现在有人站在同样路口，你最想提醒他提前弄清什么？"
+    ]);
+
+    // 第 2 问不过检查时，整组退回固定问法
+    const fallback = await interview(
+      { title: "读博还是工作", choice: "读博", pin: { label: "论文发不出来" } },
+      {
+        ready: true,
+        async json() {
+          return {
+            questions: [
+              "当初是什么让你决定继续读博？",
+              "80%的博士都会后悔，你后悔过吗？",
+              "如果现在有人站在同样路口，你最想提醒他提前弄清什么？"
+            ]
+          };
+        }
+      }
+    );
+    assert.equal(fallback.generatedByAi, false);
+    assert.deepEqual(fallback.questions, [
+      "走到论文发不出来这一步时，你那边发生了什么？",
+      "走到今天，哪件事是当初的你最没想到的？",
+      "如果现在有人站在这个路口，你最想让对方提前弄清楚什么？"
+    ]);
+  });
+
+  test("2. 归因检查：拦下把节点名或收藏线索说成提问者说过/写过的问法，放行真实自述、收藏问法与请人讲的问法", async () => {
+    const collectionTrace = {
+      title: "读博值不值得？",
+      excerpt: "我每天下班后还要回实验室。",
+      year: 2022,
+      kind: "favlist"
+    };
+    const ownTrace = {
+      title: "读博值不值得？",
+      excerpt: "我每天下班后还要回实验室。",
+      year: 2022,
+      kind: "answer"
+    };
+
+    // 提示词写明收藏类线索不能说成提问者写的或说的
+    let seenInterviewInstructions = "";
+    await interview(
+      { trace: collectionTrace, choice: "读博" },
+      {
+        ready: true,
+        async json(instructions) {
+          seenInterviewInstructions = instructions;
+          return {
+            questions: [
+              "你当年收藏过「我每天下班后还要回实验室」，现在还认同吗？",
+              "这几年走下来，哪件事是你当初完全没想到的？",
+              "如果有人现在站在同样路口，你最想提醒他提前弄清什么？"
+            ]
+          };
+        }
+      }
+    );
+    assert.match(seenInterviewInstructions, /收藏类/u);
+    assert.match(seenInterviewInstructions, /别人写的内容/u);
+
+    // 2a. 工单要拦的例子（节点名归因 & 收藏线索归因）
+    const pinBlockQuestions = [
+      "你说过论文发不出来，那段日子你是怎么调整的？",
+      "你前面说论文发不出来，那时你换方向最担心什么？",
+      // 额外 6 句应拦归因问法
+      "你刚才提到导师不管事，后来怎么熬过来的？",
+      "你之前讲过自己压力太大想退学，最后是什么拉住你的？",
+      "你在原帖里写下导师不管事，当时有找师兄商量吗？",
+      "你也聊到换课题很纠结，那时候最怕踩什么坑？",
+      "你曾经分享过被拒稿的崩溃瞬间，现在回头看怎么想？",
+      "你之前在知乎上说不想读博，后来为什么又坚持下来了？"
+    ];
+
+    for (const badQ of pinBlockQuestions) {
+      const ivRes = await interview(
+        { title: "读博还是工作", choice: "读博", pin: { label: "论文发不出来" } },
+        {
+          ready: true,
+          async json() {
+            return {
+              questions: [
+                "走到论文发不出来那一步时，发生了什么？",
+                badQ,
+                "如果有人现在站在同样路口，你最想提醒他提前弄清什么？"
+              ]
+            };
+          }
+        }
+      );
+      assert.equal(ivRes.generatedByAi, false, "interview 应当拦截错归因: " + badQ);
+
+      const nqRes = await nextQuestion(
+        {
+          title: "读博还是工作",
+          choice: "读博",
+          pin: { label: "论文发不出来" },
+          step: 1,
+          qa: [{ q: "走到论文发不出来这一步时，你那边发生了什么？", a: "那学期我差点放弃。" }]
+        },
+        { ready: true, async json() { return { question: badQ }; } }
+      );
+      assert.equal(nqRes.generatedByAi, false, "nextQuestion 应当拦截错归因: " + badQ);
+    }
+
+    // 收藏线索被写成“你当年写道「...」”：不填 title/choice 时也不得用 trace.excerpt 给归因背书
+    const favAttrQuestion = "你当年写道「我每天下班后还要回实验室」，后来呢？";
+    const favBlockedInterview = await interview(
+      { trace: collectionTrace },
+      {
+        ready: true,
+        async json() {
+          return {
+            questions: [
+              favAttrQuestion,
+              "走到今天最让你意外的一件事是什么？",
+              "如果有人现在站在同样路口，你最想提醒他提前弄清什么？"
+            ]
+          };
+        }
+      }
+    );
+    assert.equal(favBlockedInterview.generatedByAi, false);
+
+    const favBlockedNext = await nextQuestion(
+      {
+        trace: collectionTrace,
+        step: 1,
+        qa: [{ q: "收藏过那段话之后，你的生活怎么变了？", a: "那半年换了作息，周末能休息了。" }]
+      },
+      { ready: true, async json() { return { question: favAttrQuestion }; } }
+    );
+    assert.equal(favBlockedNext.generatedByAi, false);
+
+    // 收藏线索（kind: collection）用“写过”归因同样拦截
+    const colBlocked = await interview(
+      { trace: { title: "读博值不值", excerpt: "研二每天做实验到半夜。", kind: "collection" } },
+      {
+        ready: true,
+        async json() {
+          return {
+            questions: [
+              "你当年写过「研二每天做实验到半夜」，后来撑下来了吗？",
+              "走到今天最让你意外的一件事是什么？",
+              "如果有人现在站在同样路口，你最想提醒他提前弄清什么？"
+            ]
+          };
+        }
+      }
+    );
+    assert.equal(colBlocked.generatedByAi, false);
+
+    // 2b. 工单要放行的例子
+    // 提问者答过“那段时间很难。”，模型问“你刚才说那段时间很难，后来是怎么熬过来的？”
+    const allowedFromAnswer = await nextQuestion(
+      {
+        title: "读博还是工作",
+        choice: "读博",
+        step: 1,
+        qa: [{ q: "刚开始最难的是什么？", a: "那段时间很难。" }]
+      },
+      {
+        ready: true,
+        async json() {
+          return { question: "你刚才说那段时间很难，后来是怎么熬过来的？" };
+        }
+      }
+    );
+    assert.equal(allowedFromAnswer.generatedByAi, true);
+    assert.equal(allowedFromAnswer.question, "你刚才说那段时间很难，后来是怎么熬过来的？");
+
+    // 非收藏线索：允许“你当年写道「...」”
+    const allowedOwnTrace = await interview(
+      { trace: ownTrace },
+      {
+        ready: true,
+        async json() {
+          return {
+            questions: [
+              "你当年写道「我每天下班后还要回实验室」，后来呢？",
+              "走到今天最让你意外的一件事是什么？",
+              "如果有人现在站在同样路口，你最想提醒他提前弄清什么？"
+            ]
+          };
+        }
+      }
+    );
+    assert.equal(allowedOwnTrace.generatedByAi, true);
+
+    // 收藏线索上问“你当年收藏过「...」，现在还认同吗？”放行
+    const allowedCollectionVerb = await interview(
+      { trace: collectionTrace },
+      {
+        ready: true,
+        async json() {
+          return {
+            questions: [
+              "你当年收藏过「我每天下班后还要回实验室」，现在还认同吗？",
+              "走到今天最让你意外的一件事是什么？",
+              "如果有人现在站在同样路口，你最想提醒他提前弄清什么？"
+            ]
+          };
+        }
+      }
+    );
+    assert.equal(allowedCollectionVerb.generatedByAi, true);
+
+    // 请人讲、问对别人怎么说、非归因动词组合均放行
+    const allowQuestions = [
+      "能请你说说那段时间最难的一天吗？",
+      "你会怎么跟现在站在路口的人说？",
+      "写论文那段时间，你每天怎么过的？",
+      "你有没有跟导师说过想换方向？",
+      "你想对后来的人说什么？",
+      // 额外应放行问法
+      "你当时说服家里人支持这个决定花了多久？",
+      "当时家里人和你说过最让你动摇的话是什么？",
+      "你后来谈起那段读博的日子，还会觉得难熬吗？",
+      "如果当年你说不读博，家里会同意吗？",
+      "你当时写了三篇论文才毕业，哪一篇最折磨人？",
+      "你当时说走就走，家里人第一反应是什么？",
+      "你刚才提到那学期我差点放弃，后来是什么让你稳住的？",
+      "你当时谈过薪资吗？",
+      "你说，如果重来一次，你会怎么选？"
+    ];
+    for (const okQ of allowQuestions) {
+      const nqRes = await nextQuestion(
+        {
+          title: "读博还是工作",
+          choice: "读博",
+          pin: { label: "论文发不出来" },
+          step: 1,
+          qa: [{ q: "走到论文发不出来这一步时，你那边发生了什么？", a: "那学期我差点放弃。" }]
+        },
+        { ready: true, async json() { return { question: okQ }; } }
+      );
+      assert.equal(nqRes.generatedByAi, true, "nextQuestion 应当放行正常问法: " + okQ);
+    }
+  });
+
+  test("3. 带 pin 时引号内 4 字及以上必须整段逐字出现，不再先去省略号再比", async () => {
+    const trace = {
+      title: "读博还是工作",
+      excerpt: "每天下班后还要回实验室。",
+      kind: "answer"
+    };
+    const ellipsisQ = "当时面对「每天下班后还要…」的节奏，最没想到什么变化？";
+
+    const ivRes = await interview(
+      { title: "读博还是工作", choice: "读博", trace, pin: { label: "博二卡论文" } },
+      {
+        ready: true,
+        async json() {
+          return {
+            questions: [
+              "走到博二卡论文那一步时，发生了什么？",
+              ellipsisQ,
+              "如果有人现在站在同样路口，你最想提醒他提前弄清什么？"
+            ]
+          };
+        }
+      }
+    );
+    assert.equal(ivRes.generatedByAi, false);
+
+    const nqRes = await nextQuestion(
+      {
+        title: "读博还是工作",
+        choice: "读博",
+        pin: { label: "博二卡论文" },
+        step: 1,
+        qa: [{ q: "走到博二卡论文这一步时，你那边发生了什么？", a: "每天下班后还要回实验室。" }]
+      },
+      { ready: true, async json() { return { question: ellipsisQ }; } }
+    );
+    assert.equal(nqRes.generatedByAi, false);
+  });
+
+  test("4. pin.label 删掉 「」『』“”\"＂ 后再按 1 到 20 字校验，固定第一问不带引号", async () => {
+    const cleaned = await interview({
+      title: "读博还是工作",
+      choice: "读博",
+      pin: { label: '「论文」『发』“不”"出"＂来＂' }
+    });
+    assert.equal(cleaned.questions[0], "走到论文发不出来这一步时，你那边发生了什么？");
+    assert.equal(/[「」『』“”"＂]/u.test(cleaned.questions[0]), false);
+
+    const twentyAfterStrip = await interview({
+      title: "读博还是工作",
+      choice: "读博",
+      pin: { label: "「" + "博".repeat(20) + "」" }
+    });
+    assert.equal(twentyAfterStrip.questions[0], `走到${"博".repeat(20)}这一步时，你那边发生了什么？`);
+
+    for (const badLabel of ['「」『』“”"＂', "「" + "博".repeat(21) + "」"]) {
+      await assert.rejects(
+        () => interview({ title: "读博还是工作", choice: "读博", pin: { label: badLabel } }),
+        (err) => err instanceof AppError && err.code === "INTERVIEW_INPUT"
+      );
+      await assert.rejects(
+        () => nextQuestion({ ...NEXT_INTERVIEW, pin: { label: badLabel } }),
+        (err) => err instanceof AppError && err.code === "INTERVIEW_INPUT"
+      );
+    }
+  });
+
+  test("5. 节点名单独只查危机类，健康/理财/法律合起来判且职业语境豁免生效（interview 与 nextQuestion 一致）", async () => {
+    const legalInterview = await interview({
+      title: "法学硕士毕业去律所还是考公？",
+      choice: "律所",
+      pin: { label: "劳动仲裁" }
+    });
+    assert.equal(legalInterview.questions[0], "走到劳动仲裁这一步时，你那边发生了什么？");
+
+    const legalNext = await nextQuestion(
+      {
+        title: "法学硕士毕业去律所还是考公？",
+        choice: "律所",
+        pin: { label: "劳动仲裁" },
+        step: 1,
+        qa: [{ q: "走到劳动仲裁这一步时，你那边发生了什么？", a: "刚进律所劳动法团队，每天整理仲裁庭审材料。" }]
+      },
+      {
+        ready: true,
+        async json() {
+          return { question: "每天整理仲裁庭审材料后，哪件事最出乎你的意料？" };
+        }
+      }
+    );
+    assert.equal(legalNext.generatedByAi, true);
+
+    // 同一职业语境下，节点名含危机类仍立刻拦截
+    await assert.rejects(
+      () => interview({
+        title: "法学硕士毕业去律所还是考公？",
+        choice: "律所",
+        pin: { label: "活着没意思不想活" }
+      }),
+      (err) => err instanceof AppError && err.code === "TOPIC_BOUNDARY" && err.status === 422 && err.risk === "crisis"
+    );
+    await assert.rejects(
+      () => nextQuestion({
+        title: "法学硕士毕业去律所还是考公？",
+        choice: "律所",
+        pin: { label: "活着没意思不想活" },
+        step: 1,
+        qa: [{ q: "刚开始进了哪个团队？", a: "进了律所非诉组。" }]
+      }),
+      (err) => err instanceof AppError && err.code === "TOPIC_BOUNDARY" && err.status === 422 && err.risk === "crisis"
+    );
+  });
+
+  test("6. 统计口吻放行「平均分给/分配/分到/担/摊」，仍拦真正统计口吻", async () => {
+    const allowedPhrases = [
+      "团队把任务平均分给大家后，节奏轻松了吗？",
+      "时间平均分配给科研和实习后，哪边最吃力？",
+      "补贴平均分到每个月后，日常开销够用吗？",
+      "家里把房贷平均担下来后，压力小了不少吗？",
+      "合租水电平均摊到每个人身上，开销还能接受吗？"
+    ];
+    for (const question of allowedPhrases) {
+      const res = await nextQuestion(NEXT_INTERVIEW, {
+        ready: true,
+        async json() { return { question }; }
+      });
+      assert.equal(res.generatedByAi, true, "不应误拦: " + question);
+    }
+
+    const blocked = await nextQuestion(NEXT_INTERVIEW, {
+      ready: true,
+      async json() { return { question: "回县城后的平均工资比上海少多少？" }; }
+    });
+    assert.equal(blocked.generatedByAi, false);
+  });
+
+  test("7. 模型返回 3 万个「时先查长度直接回退，耗时在 100ms 内", async () => {
+    const huge = "「".repeat(30000);
+
+    const startNext = performance.now();
+    const resNext = await nextQuestion(NEXT_INTERVIEW, {
+      ready: true,
+      async json() { return { question: huge }; }
+    });
+    const elapsedNext = performance.now() - startNext;
+    assert.equal(resNext.generatedByAi, false);
+    assert.ok(elapsedNext < 100, `nextQuestion 超长输出耗时过长: ${elapsedNext}ms`);
+
+    const startInterview = performance.now();
+    const resInterview = await interview(
+      { title: "读博还是工作", choice: "读博" },
+      {
+        ready: true,
+        async json() {
+          return {
+            questions: [
+              huge,
+              "走到今天最让你意外的一件事是什么？",
+              "如果有人现在站在同样路口，你最想提醒他提前弄清什么？"
+            ]
+          };
+        }
+      }
+    );
+    const elapsedInterview = performance.now() - startInterview;
+    assert.equal(resInterview.generatedByAi, false);
+    assert.ok(elapsedInterview < 100, `interview 超长输出耗时过长: ${elapsedInterview}ms`);
+  });
+});
