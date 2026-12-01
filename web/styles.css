@@ -408,14 +408,12 @@ main:focus { outline: none; }
 .roads .stop-mark.on.b { stroke: var(--b); }
 .roads .stop-mark.gap { stroke-dasharray: 3 4; fill: var(--mist); }
 .roads .origin { fill: var(--ink); }
-/* 支路比主路细一点。实线只有一种意思：同一个人接着说的后来；换人从路牌分出去，是点线 */
+/* 支路上的线连的都是两张不同卡上的人和路牌，一律点线。实线只留给同一个人自己的话 */
 .roads .br.a { stroke: var(--a); }
 .roads .br.b { stroke: var(--b); }
-.roads .br.later { stroke-width: 4.5; }
+.roads .br.fork { stroke-width: 5.5; stroke-dasharray: .1 10; }
 .roads .br.trail { stroke-width: 4.5; stroke-dasharray: .1 10; }
-.roads .br.later.growing { stroke-dasharray: 1000; animation: branchDraw .55s var(--ease) both; }
-.roads .br.trail.growing { animation: branchFade .5s ease both; }
-@keyframes branchDraw { from { stroke-dashoffset: 1000; } to { stroke-dashoffset: 0; } }
+.roads .br.growing { animation: branchFade .5s ease both; }
 @keyframes branchFade { from { opacity: 0; } to { opacity: 1; } }
 
 .journey > .trunk { height: 164px; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
@@ -564,6 +562,7 @@ mark.m-concern { text-decoration: underline wavy var(--ink); text-decoration-thi
 .turn-summary { width: fit-content; max-width: 100%; margin-top: 14px; padding: 12px 20px; border-radius: 18px; background: var(--ink); color: var(--paper); font-size: 17px; }
 .turn-summary small { display: block; margin-top: 4px; font-size: 12.5px; color: rgba(255, 255, 255, .74); }
 .turn-evidence { margin: 14px 0 0; padding: 18px 22px 12px; border-radius: 22px; background: var(--paper); box-shadow: 0 26px 50px -30px rgba(15, 23, 38, .45); }
+.turn-evidence figcaption { margin-bottom: 4px; font-size: 12.5px; font-weight: 600; color: var(--ink-soft); }
 .turn-evidence blockquote { margin: 0 0 12px; font-size: 17px; line-height: 1.8; overflow-wrap: anywhere; }
 .end-cta { display: flex; flex-wrap: wrap; justify-content: center; gap: 14px; }
 .end-cta .btn { min-height: 52px; padding: 0 28px; font-size: 17px; }

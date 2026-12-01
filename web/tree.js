@@ -147,6 +147,7 @@ const SWITCH_OFFSETS = Array.from({ length: 52 }, (_, i) => 10 + i * 6).sort((l,
 const FIRST = 54;
 const SPINE = 16;
 const EDGE_ROOM = 33; // 一排最外面那个人到画布边的余量
+const NODE_REACH = 24; // 一个点画出来最多往两边占多宽
 
 // 整张图：每一层都展开着。concernsOn 里开着的开关照样点亮。
 export function layoutTree(model, { concernsOn = new Set() } = {}, { width } = {}) {
@@ -327,7 +328,12 @@ export function layoutTree(model, { concernsOn = new Set() } = {}, { width } = {
     addEdge(edge);
   }
 
-  return { width, height, nodes, edges, trunks, anchors: byKey };
+  // 支路层数多了，会往外长过预定的画布：按实际画到的地方定左右边界，别把深层的人切掉
+  const xs = nodes.map((node) => node.x);
+  const left = Math.min(0, Math.floor(Math.min(...xs) - NODE_REACH));
+  const right = Math.max(width, Math.ceil(Math.max(...xs) + NODE_REACH));
+
+  return { width: right - left, left, center: width / 2, height, nodes, edges, trunks, anchors: byKey };
 }
 
 // 实时找人时：核对通过的人一个个落到自己那条路旁边，还没有图钉。
@@ -535,7 +541,7 @@ export function createRenderer(host, { getModel, getLayout, calm, onActivate, pl
       textEl(sign, trunk.name, { x: 0, y: 6.5, "text-anchor": "middle" });
     }
     {
-      const fork = el("g", { class: "fork-origin", transform: `translate(${layout.width / 2} 40)` }, signLayer);
+      const fork = el("g", { class: "fork-origin", transform: `translate(${layout.center ?? layout.width / 2} 40)` }, signLayer);
       el("circle", { r: 10 }, fork);
       if (!plain) textEl(fork, "你在这儿", { x: 0, y: -19, "text-anchor": "middle" });
     }
@@ -621,7 +627,7 @@ export function createRenderer(host, { getModel, getLayout, calm, onActivate, pl
     const drawIn = motion && (replay || !previous);
     if (replay) { shown.clear(); nodeEls.forEach((g) => g.remove()); nodeEls.clear(); edgeEls.forEach((p) => p.remove()); edgeEls.clear(); }
 
-    svg.setAttribute("viewBox", `0 0 ${layout.width} ${layout.height}`);
+    svg.setAttribute("viewBox", `${layout.left ?? 0} 0 ${layout.width} ${layout.height}`);
     if (plain) svg.setAttribute("preserveAspectRatio", "xMidYMid meet");
     else { svg.setAttribute("width", layout.width); svg.setAttribute("height", layout.height); }
     paintTrunks(drawIn);

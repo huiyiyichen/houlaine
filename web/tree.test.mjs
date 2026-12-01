@@ -108,6 +108,40 @@ describe("画线规矩", () => {
   });
 });
 
+describe("画布跟着支路走", () => {
+  // 两条路各连开六层支路
+  const deep = () => {
+    const data = journey();
+    for (const path of ["a", "b"]) {
+      let parent = path === "a" ? "a4" : "b1";
+      for (let level = 1; level <= 6; level += 1) {
+        const id = `${path}-deep${level}`;
+        data.cards.push(withLater(id, path));
+        data.tree.pins.push(pin(`pin-${id}`, path, [id], after(parent)));
+        parent = id;
+      }
+    }
+    return data;
+  };
+
+  test("支路层数多了，画布跟着放宽，每个点都画在里面", () => {
+    for (const width of [940, 1480]) {
+      const layout = full(deep(), width);
+      for (const node of layout.nodes) {
+        assert.ok(node.x >= layout.left + 19 && node.x <= layout.left + layout.width - 19,
+          `宽 ${width}：${node.key} 在 ${node.x}，画布是 ${layout.left} 到 ${layout.left + layout.width}`);
+      }
+      assert.equal(layout.center, width / 2, "两条路分开的地方不跟着挪");
+    }
+    assert.ok(full(deep(), 940).left < 0, "前提：这棵树在 940 宽里确实长出了左边界");
+  });
+
+  test("本来就放得下的图，画布不变", () => {
+    const layout = full(journey(), 1200);
+    assert.deepEqual([layout.left, layout.width], [0, 1200]);
+  });
+});
+
 describe("线不能从别人身上穿过去", () => {
   // 穿过别人的点，看起来就像两个人连成了一个人
   const check = (layout, kinds, label, targets = layout.nodes) => {

@@ -3,7 +3,7 @@ import { describe, test } from "node:test";
 import { cardParagraphs, sentences, voiceHtml } from "./cards.js";
 import { buildModel, concernsFromAnswers } from "./tree.js";
 import {
-  branchLevels, closeLater, hiddenLit, laterState, mainStages, miniMapSvg, newWalkView, openLater, roadEndHtml,
+  branchLevels, closeLater, hiddenLit, laterState, mainStages, mergeTree, miniMapSvg, newWalkView, openLater, roadEndHtml,
   showCard, trunkCards, visibleCards, walkContext, walkHtml
 } from "./walk.js";
 
@@ -178,6 +178,22 @@ describe("走一遍：主路", () => {
   });
 });
 
+describe("走一遍：空白卡", () => {
+  test("空白卡看整张图：同一条路同一阶段只要支路里有人，主路上就不说“还没有找到讲述”", () => {
+    const journey = sample();
+    // b 路第二年原本是空白；现在支路里长出了一个第二年的人
+    journey.cards.push(card("b9", "b", { stage: 1 }));
+    journey.tree.pins.push(pin("q9", "b", ["b9"], after("b2")));
+    const model = buildModel(journey);
+    for (const entry of mainStages(model, journey)) {
+      assert.equal(entry.lanes.b.gap, false, `阶段 ${entry.stage.id}`);
+    }
+    for (const view of [newWalkView(), { ...newWalkView(), open: { a: null, b: "b2" } }]) {
+      assert.equal(byClass(render(journey, view).page, "gap-card").length, 0);
+    }
+  });
+});
+
 describe("走一遍：支路", () => {
   test("怎么开合，页面上每个人最多一处，一张卡里同一句话不出现两次", async () => {
     const journey = await phdJourney();
@@ -217,6 +233,41 @@ describe("走一遍：支路", () => {
     assert.deepEqual(paragraphs[0].tags.map((tag) => tag.text), ["走到这一步", "后来"]);
     assert.deepEqual(paragraphs[1].tags.map((tag) => tag.text), ["提到「钱」"]);
     assert.deepEqual(cardParagraphs(quoteCard, { branch: false })[0].tags.map((tag) => tag.text), ["后来"]);
+  });
+
+  // 每段排成：[种类, 标签, 原文, 划了哪几句]
+  const laid = (extra, options = {}) => cardParagraphs({ id: "x", text: "", concerns: [], ...extra }, options)
+    .map((p) => [p.kind, p.label, p.text, p.ranges.map((r) => `${r.cls} ${p.text.slice(r.start, r.end)}`)]);
+
+  test("别人那句话的后半截不算同一句：不在原地划线，单独成段", () => {
+    for (const body of ["我并不觉得后悔。", "我并不觉得 后悔。", "我并不（像别人那样）后悔。", "我没有\"后悔。"]) {
+      assert.deepEqual(laid({ text: body, later: { quote: "后悔。" } }),
+        [["text", "", body, []], ["extra", "后来", "后悔。", ["m-later 后悔。"]]], body);
+    }
+    // “走到这一步”和开关命中的句子走同一条规则
+    assert.deepEqual(laid({ text: "我并不觉得后悔。", event: { quote: "后悔。" } }, { branch: true }),
+      [["text", "", "我并不觉得后悔。", []], ["extra", "走到这一步", "后悔。", ["m-step 后悔。"]]]);
+    assert.deepEqual(laid({ text: "我从来没想过放弃读博。" }, { hits: [{ key: "k", label: "读博", quote: "放弃读博。" }] }),
+      [["text", "", "我从来没想过放弃读博。", []], ["extra", "提到「读博」", "放弃读博。", ["m-concern 放弃读博。"]]]);
+    // 句子的前半截也一样
+    assert.equal(laid({ text: "我退学了才怪。", later: { quote: "我退学了" } }).length, 2);
+  });
+
+  test("从句首到句末的照常就地标记；同样的字出现两处时划整句那一处", () => {
+    assert.deepEqual(laid({ text: "我决定读博 后来换了组。", later: { quote: "后来换了组。" } }),
+      [["text", "", "我决定读博 后来换了组。", ["m-later 后来换了组。"]]]);
+    const twice = cardParagraphs({ id: "x", text: "我并不后悔。读了三年。后悔。", later: { quote: "后悔。" }, concerns: [] });
+    assert.equal(twice.length, 1);
+    assert.deepEqual(twice[0].ranges.map((r) => r.start), [11]);
+    // 后端给的引文可以不带句末标点；句号后面跟着右引号也算新的一句
+    assert.deepEqual(laid({ text: "毕业了。我进了公司。很忙。", later: { quote: "我进了公司" } }),
+      [["text", "", "毕业了。我进了公司。很忙。", ["m-later 我进了公司"]]]);
+    assert.equal(laid({ text: "导师说“随你。”后来换了组。", later: { quote: "后来换了组。" } }).length, 1);
+  });
+
+  test("“上文”开头可能是截掉前半句剩下的，不能当整句划线", () => {
+    const paragraphs = laid({ text: "读了三年。", contextBefore: "后悔。", later: { quote: "后悔。" } }, { context: true });
+    assert.deepEqual(paragraphs, [["before", "上文", "后悔。", []], ["text", "", "读了三年。", []], ["extra", "后来", "后悔。", ["m-later 后悔。"]]]);
   });
 
   test("每条主路只开一条支路，支路里每层只往下接一个人，收起过的再打开保持原样", () => {
@@ -293,6 +344,34 @@ describe("走一遍：支路", () => {
     const more = buttons(render(journey, view).page, "data-more");
     assert.deepEqual(more.map((node) => node.attrs["data-more"]), ["p2"]);
     assert.ok(inside(more[0], "branch-sign"));
+  });
+});
+
+describe("走一遍：深挖回来的树", () => {
+  const layoutOf = (tree) => Object.fromEntries(tree.pins.map((item) => [item.id, item.cardIds]));
+
+  test("按图钉 id 合并：回包里的覆盖同一个，没提到的留下；晚到的旧回包抹不掉新长出来的人", () => {
+    const base = sample().tree;
+    const mine = { pins: [...base.pins, pin("n1", "a", ["n"], after("a5"))], switches: [{ cardId: "n" }] };
+    // 同一时刻发出的另一次请求：不知道 n1，p2 里多了一个人
+    const other = { pins: [...base.pins.filter((item) => item.id !== "p2"), pin("p2", "a", ["a3", "a4", "m"], after("a1"))], switches: [] };
+    for (const [first, second] of [[mine, other], [other, mine]]) {
+      const merged = mergeTree(mergeTree(base, first), second);
+      assert.deepEqual(layoutOf(merged).n1, ["n"]);
+      assert.deepEqual([...layoutOf(merged).p2].sort(), ["a3", "a4", "m"]);
+      assert.deepEqual(merged.switches, [{ cardId: "n" }]);
+    }
+    assert.equal(mergeTree(base, { pins: [pin("p1", "a", ["a1", "a2"])] }).pins.find((item) => item.id === "p1").label, "岔口p1");
+    const renamed = mergeTree(base, { pins: [{ ...pin("p1", "a", ["a1", "a2"]), label: "新名字" }] });
+    assert.equal(renamed.pins.find((item) => item.id === "p1").label, "新名字");
+  });
+
+  test("回包把人挪到了别的图钉：以回包为准，同一个人不会出现两次", () => {
+    const merged = mergeTree(sample().tree, { pins: [pin("z", "a", ["a3", "a4"], after("a1"))] });
+    const ids = merged.pins.flatMap((item) => item.cardIds);
+    assert.equal(new Set(ids).size, ids.length);
+    assert.deepEqual(layoutOf(merged).z, ["a3", "a4"]);
+    assert.equal(layoutOf(merged).p2, undefined, "空了的图钉不留着");
   });
 });
 
@@ -406,6 +485,11 @@ describe("走一遍：你写的那一段和小地图", () => {
     assert.deepEqual(marks(new Set(["a2"])).on, ["a2"]);
     openLater(view, model, "a1");
     assert.deepEqual(marks(new Set(["a2"])).on, ["a2", "a3", "a4"]);
+    // 页面排过一次以后收起来，小地图上仍然算看过
+    render(journey, view);
+    closeLater(view, model, "a1");
+    assert.deepEqual(cardsOn(render(journey, view).page), ["a2", "a1", "b1", "b2"]);
+    assert.deepEqual(marks(new Set(["a2"])).on, ["a2", "a3", "a4"]);
   });
 });
 
@@ -438,6 +522,27 @@ describe("路尽头", () => {
     assert.deepEqual(buttons(items[0], "data-goto").map((node) => node.attrs["data-goto"]), ["a1"]);
     assert.equal(all(items[0], (node) => node.tag === "blockquote").length, 0);
     assert.equal(text(all(items[1], (node) => node.tag === "blockquote")[0]), "我决定不读了，去上班。");
+  });
+
+  test("换路两头的原话都放：标“换路前”“换到”，一样的只放一次，两头都没有才放整段", () => {
+    const shown = (transition) => {
+      const journey = sample();
+      journey.cards[0].transition = { from: "b", to: "a", summary: "回来读博。", ...transition };
+      journey.tree.switches = [{ cardId: "a1" }];
+      return all(byClass(ended(journey), "end-turns")[0], (node) => node.tag === "figure").map((figure) => {
+        assert.equal(byClass(figure, "voice-foot").length, 1, "每段原话都要带出处");
+        const part = (tag) => all(figure, (node) => node.tag === tag).map(text).join("");
+        return [part("figcaption"), part("blockquote")];
+      });
+    };
+    const both = { from_evidence: "在公司做了两年。", to_evidence: "后来回来读博。" };
+    // 整段超长时后端只给两头
+    assert.deepEqual(shown({ ...both, evidence: null }), [["换路前", "在公司做了两年。"], ["换到", "后来回来读博。"]]);
+    assert.deepEqual(shown({ ...both, evidence: "整段话。" }), [["换路前", "在公司做了两年。"], ["换到", "后来回来读博。"]]);
+    assert.deepEqual(shown({ from_evidence: "我辞职回来读博。", to_evidence: "我辞职回来读博。" }), [["换路前、换到", "我辞职回来读博。"]]);
+    assert.deepEqual(shown({ from_evidence: null, to_evidence: "后来回来读博。", evidence: "整段话。" }), [["换到", "后来回来读博。"]]);
+    assert.deepEqual(shown({ from_evidence: null, to_evidence: null, evidence: "整段话。" }), [["", "整段话。"]]);
+    assert.deepEqual(shown({ from_evidence: null, to_evidence: null, evidence: null }), []);
   });
 
   test("吸顶的两条路名只管到路走完，不盖住路尽头", () => {

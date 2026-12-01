@@ -35,6 +35,36 @@ const pathName = (model, path) => model.paths[path]?.name ?? "";
 const SENTENCE = /[^。！？!?…；;~～]*[。！？!?…；;~～]+[”’」』）)】》"]*|[^。！？!?…；;~～]+$/g;
 export const sentences = (text) => (String(text ?? "").match(SENTENCE) ?? []).map((part) => part.trim()).filter(Boolean);
 
+const STOP = /[。！？!?…；;~～]/;
+const CLOSERS = /[”’」』）)】》"\s]+$/;
+const OPEN_BREAK = /[\s”’」』）)】》]$/; // 空格、右引号、右括号。直引号分不出左右，不算
+const CLAUSE_BREAK = /[。！？!?…；;~～，,：:]/;
+const NEGATION = /[不没未别无非勿莫]/;
+
+function startsSentence(text, at, headIsStart) {
+  const before = text.slice(0, at);
+  if (!before.trim()) return headIsStart;
+  if (STOP.test(before.replace(CLOSERS, "").slice(-1))) return true;
+  // 隔着空格、右引号、右括号：往前这一小句里有否定词，就可能是“我并不 后悔”的后半截
+  return OPEN_BREAK.test(before) && !NEGATION.test(before.split(CLAUSE_BREAK).at(-1));
+}
+
+// 后面紧跟句末标点也算到句末：后端给的引文可以不带那个标点
+const endsSentence = (text, sentence, end) =>
+  STOP.test(sentence.replace(CLOSERS, "").slice(-1)) || STOP.test(text[end] ?? "") || !text.slice(end).trim();
+
+// 一句引文在这段里“整句出现”的位置：从句首开始、到句末结束。只认这种，没有就是 -1。
+// 否则“我并不觉得后悔。”里的后半截，会被当成另一处单独的“后悔。”。
+function findSentence(paragraph, sentence) {
+  const { text } = paragraph;
+  // “上文”超长时是从前面截掉的，开头可能是半句，不能当句首
+  const headIsStart = paragraph.kind !== "before";
+  for (let at = text.indexOf(sentence); at >= 0; at = text.indexOf(sentence, at + 1)) {
+    if (startsSentence(text, at, headIsStart) && endsSentence(text, sentence, at + sentence.length)) return at;
+  }
+  return -1;
+}
+
 // 正文里没有的句子才单独成段。取的是引文里连续的一截，原样切下来。
 function missingRuns(quote, shown) {
   const runs = [];
@@ -48,7 +78,7 @@ function missingRuns(quote, shown) {
   for (const sentence of sentences(quote)) {
     const at = quote.indexOf(sentence, cursor);
     cursor = at + sentence.length;
-    if (shown.some((text) => text.includes(sentence))) flush();
+    if (shown.some((paragraph) => findSentence(paragraph, sentence) >= 0)) flush();
     else {
       if (from < 0) from = at;
       to = cursor;
@@ -72,7 +102,7 @@ export function cardParagraphs(card, { branch = false, hits = [], context = fals
     ...(context && card.contextAfter ? [{ kind: "after", label: "下文", text: card.contextAfter }] : [])
   ];
   for (const mark of marks) {
-    for (const run of missingRuns(mark.quote, paragraphs.map((item) => item.text))) {
+    for (const run of missingRuns(mark.quote, paragraphs)) {
       paragraphs.push({ kind: "extra", label: mark.tag, text: run });
     }
   }
@@ -84,9 +114,9 @@ export function cardParagraphs(card, { branch = false, hits = [], context = fals
     let tagged = false;
     let last = null;
     for (const sentence of sentences(mark.quote)) {
-      const home = paragraphs.find((item) => item.text.includes(sentence));
-      if (!home) continue;
-      const start = home.text.indexOf(sentence);
+      const found = paragraphs.map((home) => ({ home, start: findSentence(home, sentence) })).find((item) => item.start >= 0);
+      if (!found) continue;
+      const { home, start } = found;
       const end = start + sentence.length;
       if (last && last.home === home && start >= last.range.end && !home.text.slice(last.range.end, start).trim()) {
         last.range.end = end;
@@ -159,7 +189,7 @@ export function mineHtml(node) {
     '<div class="who"><span class="avatar" aria-hidden="true">你</span>' +
     '<div class="who-name"><b>你写的这一段</b><span>只在这次浏览里看得到</span></div></div>' +
     node.paragraphs.map((text) => `<p class="mine-words">${esc(text)}</p>`).join("") +
-    (node.publishHref ? `<p class="mine-publish"><a class="link" href="${esc(node.publishHref)}" target="_blank" rel="noopener noreferrer" data-copy-publish="1">复制草稿，去知乎发布</a></p>` : "") +
+    (node.publishHref ? `<p class="mine-publish"><a class="link" href="${esc(node.publishHref)}" target="_blank" rel="noopener noreferrer" data-copy-mine="${esc(node.id)}">复制草稿，去知乎发布</a></p>` : "") +
     "</article>";
 }
 

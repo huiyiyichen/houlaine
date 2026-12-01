@@ -4,7 +4,8 @@ import { compareHtml, esc } from "./cards.js";
 import { saveMapPoster } from "./map-export.js";
 import { buildModel, createRenderer, layoutTree, otherRoadMatches } from "./tree.js";
 import {
-  closeLater, concernNote, laterState, miniMapSvg, openLater, roadEndHtml, showCard, stagesHtml, trunkCards, walkContext
+  closeLater, concernNote, laterState, mergeTree, miniMapSvg, openLater, roadEndHtml, showCard, stagesHtml, trunkCards,
+  walkContext
 } from "./walk.js";
 
 const NARROW = "(max-width: 760px)";
@@ -12,12 +13,15 @@ const LIMIT_CODES = ["VISITOR_LIMIT", "ZHIHU_LIMIT", "EXPAND_LIMIT", "BUSY"];
 const EXPAND_FAILED = "这次没能往下找，页面上没有新增任何内容。可以稍后再试。";
 const MINI_ROOM = 84;
 const SVGNS = "http://www.w3.org/2000/svg";
+// 支路区域里能拿到焦点、重画后要认回来的东西
+const FOCUS_MARKS = ["data-later", "data-more", "data-bud", "data-compare", "data-goto", "data-gap", "data-context", "data-copy-mine"];
+const FOCUS_PARTS = ["next-busy", "walk-bud", "sign-none"];
 
 const smooth = (t) => { const u = Math.max(0, Math.min(1, t)); return u * u * (3 - 2 * u); };
 
 /**
  * ctx: journey, view, userNodes(), calm(), now, side(), setSide(), api(), toast(), persist(),
- *      contribute(origin), isQuota?, landing
+ *      contribute(origin), settled(outcome), isQuota?, landing
  */
 export function mountWalk(root, ctx) {
   const { journey, view } = ctx;
@@ -37,10 +41,10 @@ export function mountWalk(root, ctx) {
   let miniDrawn = "";
   let drawing = null; // 刚打开、正在描出来的支路
   const revealed = new Set();
-  const timers = new Set();
+  const timers = new Map();
   const later = (fn, ms) => {
     const id = setTimeout(() => { timers.delete(id); if (alive) fn(); }, ms);
-    timers.add(id);
+    timers.set(id, fn);
   };
   const behavior = () => (ctx.calm() ? "auto" : "smooth");
   const find = (key) => root.querySelector(`[data-key="${CSS.escape(key)}"]`);
@@ -69,7 +73,7 @@ export function mountWalk(root, ctx) {
     return { left, top, width: element.offsetWidth, height: element.offsetHeight };
   }
 
-  // 支路：从卡下面的“后来呢”分出去。同一个人的后来到路牌是实线，路牌到各人是点线。
+  // 支路：从卡下面的“后来呢”分出去。人到路牌、路牌到各人都是点线：换了人，不画实线。
   function drawBranch(branch, line, box) {
     const rootId = branch.dataset.branch;
     const path = branch.closest(".lane").classList.contains("a") ? "a" : "b";
@@ -81,9 +85,8 @@ export function mountWalk(root, ctx) {
     const grow = drawing?.root === rootId ? performance.now() - drawing.at : null;
     let order = 0;
     const stroke = (kind, d, from, to) => {
+      // 点线不能设 pathLength 做长度归一化，否则短的一截点会挤成实线
       const el = addPath({ class: `br ${path} ${kind}`, d, "data-kind": kind, "data-from": from, "data-to": to });
-      // 实线要像画线一样描出来，长度归一化好算；点线不能归一化，否则短的一截点会挤成实线
-      if (kind === "later") el.setAttribute("pathLength", "1000");
       if (grow !== null && !ctx.calm()) {
         el.classList.add("growing");
         el.style.animationDelay = `${order * 120 - grow}ms`;
@@ -111,7 +114,7 @@ export function mountWalk(root, ctx) {
         const x = layoutBox(next.firstElementChild).left;
         start = `M${x} ${forkY}Q${stem} ${forkY} ${stem} ${forkY + 18}`;
       }
-      stroke("later", `${start}L${stem} ${signY - bend}Q${stem} ${signY} ${Math.min(label.left, stem + bend)} ${signY}L${label.left} ${signY}`,
+      stroke("fork", `${start}L${stem} ${signY - bend}Q${stem} ${signY} ${Math.min(label.left, stem + bend)} ${signY}L${label.left} ${signY}`,
         `person:${parentId}`, `pin:${sign.dataset.sign}`);
       const from = label.top + label.height;
       for (const stop of branch.querySelectorAll(`:scope > .stop[data-pin="${CSS.escape(sign.dataset.sign)}"]`)) {
@@ -256,8 +259,22 @@ export function mountWalk(root, ctx) {
     revealed.forEach((key) => { if (!find(key)) revealed.delete(key); });
   }
 
+  // 整段重画会把焦点所在的元素换掉：先记下它是谁
+  function focusMemo() {
+    const element = document.activeElement;
+    if (!element || !stagesEl.contains(element)) return null;
+    if (element.id) return `#${CSS.escape(element.id)}`;
+    const mark = FOCUS_MARKS.find((name) => element.hasAttribute(name));
+    if (mark) return `[${mark}="${CSS.escape(element.getAttribute(mark))}"]`;
+    const holder = element.closest("[data-key]")?.dataset.key;
+    if (!holder) return null;
+    const part = FOCUS_PARTS.find((name) => element.classList.contains(name));
+    return `[data-key="${CSS.escape(holder)}"]` + (part ? ` .${part}` : "");
+  }
+
   function rerender({ anchor = null, focus = null, data = false } = {}) {
     if (!alive) return;
+    const keep = focus ?? focusMemo();
     model = buildModel(journey, ctx.userNodes());
     const context = walkContext({ journey, model, view, now: ctx.now, pathShown: ctx.side(), revealed });
     stagesEl.innerHTML = stagesHtml(context);
@@ -272,7 +289,7 @@ export function mountWalk(root, ctx) {
       root.querySelector("#roadEnd").innerHTML = roadEndHtml(model, journey, ctx.now);
       countCards();
     }
-    if (focus) root.querySelector(focus)?.focus({ preventScroll: true });
+    if (keep) root.querySelector(keep)?.focus({ preventScroll: true });
   }
 
   function countCards() {
@@ -343,14 +360,18 @@ export function mountWalk(root, ctx) {
     return expand({ type: "later", cardId }, anchor);
   }
 
+  const fromId = (from) => (from.type === "pin" ? from.pinId : from.cardId);
+  // 深挖的是哪一处：一块支路路牌，或某张卡下面的“后来呢”
+  const spotOf = (from) => (from.type === "pin" ? `[data-sign="${CSS.escape(from.pinId)}"]` : `[data-key="card:${CSS.escape(from.cardId)}"]`);
+  const inSpot = (from, tail) => `${spotOf(from)}${from.type === "pin" ? "" : " > .voice-next"} ${tail}`;
+
   async function expand(from, anchor) {
-    const id = from.type === "pin" ? from.pinId : from.cardId;
+    const id = fromId(from);
     const key = `${from.type}:${id}`;
-    const selector = from.type === "pin" ? `[data-sign="${CSS.escape(id)}"]` : `[data-key="card:${CSS.escape(id)}"]`;
     if (view.busy.has(key)) return;
     view.busy.add(key);
     view.errors.delete(key);
-    rerender({ anchor });
+    rerender({ anchor, focus: inSpot(from, ".next-busy") });
     let failure = "";
     let grown = false;
     try {
@@ -359,7 +380,7 @@ export function mountWalk(root, ctx) {
         for (const card of result.addedCards ?? []) {
           if (!journey.cards.some((item) => item.id === card.id)) journey.cards.push(card);
         }
-        journey.tree = result.tree;
+        journey.tree = mergeTree(journey.tree, result.tree);
         grown = true;
         ctx.persist();
       } else if (result?.status === "none") {
@@ -374,10 +395,25 @@ export function mountWalk(root, ctx) {
     }
     view.busy.delete(key);
     if (failure) view.errors.set(key, failure);
-    if (!alive) return;
-    if (grown && from.type === "later") drawing = { root: view.open[model.cards.get(id).path], at: performance.now() };
-    rerender({ anchor: keepInPlace(selector), data: grown });
+    // 请求回来时可能已经离开过这一屏：交给此刻页面上的那个画面去画
+    if (!alive) return ctx.settled({ from, grown });
+    settle({ from, grown });
     if (grown && from.type === "later") walkInto(id);
+  }
+
+  // 深挖有了结果，画出来
+  function settle({ from, grown }) {
+    // 焦点还停在这次的等待提示上（或已经落空）才挪它；人去看别处了就不抢
+    const held = document.activeElement;
+    const move = held === document.body || held === root.querySelector(inSpot(from, ".next-busy"));
+    if (grown && from.type === "later") drawing = { root: view.open[model.cards.get(from.cardId).path], at: performance.now() };
+    rerender({ anchor: keepInPlace(spotOf(from)), data: grown });
+    if (!move) return;
+    // 依次是：新长出的路牌、“再试一次”、空心芽、没找到更多人
+    const sign = from.type === "pin" ? spotOf(from) : `.branch-sign[data-from="${CSS.escape(from.cardId)}"]`;
+    const targets = [...(grown ? [sign] : []), inSpot(from, ".next-error button"), inSpot(from, ".walk-bud"),
+      inSpot(from, ".sign-none"), inSpot(from, "button")];
+    targets.map((selector) => root.querySelector(selector)).find(Boolean)?.focus({ preventScroll: true });
   }
 
   // 走回某个人那里：他在支路里就把支路开到他那儿
@@ -495,7 +531,7 @@ export function mountWalk(root, ctx) {
         }
       }
     });
-    overview = { close };
+    overview = { close, finish: () => full.update({ animate: false }) };
     drawMini();
     box.querySelector("[data-overview-close]").focus();
   }
@@ -554,6 +590,7 @@ export function mountWalk(root, ctx) {
     if (data.concern) {
       if (!view.concernsOn.delete(data.concern)) view.concernsOn.add(data.concern);
       button.setAttribute("aria-checked", String(view.concernsOn.has(data.concern)));
+      ctx.persist();
       closeDock();
       return rerender();
     }
@@ -626,11 +663,27 @@ export function mountWalk(root, ctx) {
     }
   }
 
+  // 动画做到一半打开了“减少动态效果”：排着队的当场做完，正在描的线、正在长的图直接画完
+  function finishNow() {
+    const waiting = [...timers];
+    timers.clear();
+    for (const [id, fn] of waiting) {
+      clearTimeout(id);
+      fn();
+    }
+    walker.classList.remove("hop");
+    drawing = null;
+    overview?.finish();
+    buildRoads();
+  }
+
   return {
-    refresh: () => stepRoad(),
+    // 系统的动效开关变了
+    refresh: () => (ctx.calm() ? finishNow() : stepRoad()),
+    settle,
     destroy() {
       alive = false;
-      timers.forEach(clearTimeout);
+      timers.forEach((_, id) => clearTimeout(id));
       overview?.close();
       resize.disconnect();
       root.removeEventListener("click", onClick);

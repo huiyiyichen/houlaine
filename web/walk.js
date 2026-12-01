@@ -10,6 +10,7 @@ export function newWalkView() {
   return {
     open: { a: null, b: null }, // 每条主路上开着的那一条支路（挂在哪张主路卡下面）
     pick: new Map(),            // 某张卡的支路里，往下接的是哪一个人。收起后留着，再打开保持原样
+    opened: new Set(),          // 支路里在页面上排过的人。收起以后小地图上仍然算看过
     concernsOn: new Set(), context: new Set(), busy: new Set(), errors: new Map(), noMore: new Set()
   };
 }
@@ -29,6 +30,23 @@ export function trunkCards(model) {
   return trunk;
 }
 
+// 深挖回来的树合进手上这棵：同一个图钉（按 id）用回包里的，回包里没提到的原样留下。
+// 两处同时深挖时，晚到的回包可能是旧的，不能把另一边刚长出来的人和支路抹掉。
+// 每个人只能在一个图钉里：回包把谁放到了别处，就以回包为准。
+export function mergeTree(current, incoming) {
+  const placed = new Set(incoming.pins.flatMap((pin) => pin.cardIds));
+  const pins = new Map();
+  for (const pin of current?.pins ?? []) {
+    pins.set(pin.id, { ...pin, cardIds: pin.cardIds.filter((id) => !placed.has(id)) });
+  }
+  for (const pin of incoming.pins) {
+    const kept = pins.get(pin.id)?.cardIds ?? [];
+    pins.set(pin.id, { ...pin, cardIds: [...pin.cardIds, ...kept] });
+  }
+  const switches = new Map([...(current?.switches ?? []), ...(incoming.switches ?? [])].map((item) => [item.cardId, item]));
+  return { ...incoming, pins: [...pins.values()].filter((pin) => pin.cardIds.length), switches: [...switches.values()] };
+}
+
 // 页面按阶段排主路。主路上什么都没有、也没有空白卡的阶段不显示。
 export function mainStages(model, journey) {
   const trunk = trunkCards(model);
@@ -38,13 +56,16 @@ export function mainStages(model, journey) {
     stages.push({ id: UNDATED, name: "没提具体年份的讲述", narration: "" });
   }
   const firstId = stages[0]?.id ?? 0;
+  // “还没有找到讲述”说的是整张图：支路里有人也算找到了
+  const placed = placedCards(model);
   return stages.map((stage) => {
     const lanes = {};
     for (const path of PATHS) {
       const cardIds = byVotes(model, trunk[path].filter((id) => model.cards.get(id).stage === stage.id));
       const mine = model.userNodes.filter((node) => !node.afterCardId && node.path === path && node.stage === stage.id);
-      const empty = !trunk[path].length && !mine.length && stage.id === firstId && stage.id !== UNDATED;
-      const gap = !empty && !mine.length && stage.id !== UNDATED &&
+      const own = placed.filter((card) => card.path === path);
+      const empty = !own.length && !mine.length && stage.id === firstId && stage.id !== UNDATED;
+      const gap = !empty && !mine.length && stage.id !== UNDATED && !own.some((card) => card.stage === stage.id) &&
         (journey.gaps ?? []).some((item) => item.path === path && item.stage === stage.id);
       lanes[path] = { cardIds, mine, empty, gap, bare: !cardIds.length && !mine.length && !empty && !gap };
     }
@@ -180,7 +201,8 @@ function inlineError(message, retry, contribute) {
     (contribute ? `<button type="button" class="btn quiet" ${contribute}>我走过，我来说</button>` : "") + "</div>";
 }
 
-const searching = (text) => `<p class="next-busy" role="status"><i aria-hidden="true"></i>${text}</p>`;
+// tabindex="-1"：整段重画后按钮没了，键盘焦点要有地方放
+const searching = (text) => `<p class="next-busy" role="status" tabindex="-1"><i aria-hidden="true"></i>${text}</p>`;
 
 function nextHtml(ctx, cardId) {
   const { model, view } = ctx;
@@ -196,7 +218,7 @@ function nextHtml(ctx, cardId) {
   } else if (state === "error") {
     main = inlineError(view.errors.get(`later:${cardId}`), `data-later="${id}"`, `data-bud="${id}"`);
   } else {
-    main = `<div class="walk-bud"><i aria-hidden="true"></i><p>${BUD_REASONS[state]}</p>` +
+    main = `<div class="walk-bud" tabindex="-1"><i aria-hidden="true"></i><p>${BUD_REASONS[state]}</p>` +
       `<button type="button" class="link" data-bud="${id}">我走过，我来说</button></div>`;
   }
   const hidden = ctx.hidden.get(cardId);
@@ -234,9 +256,9 @@ function signHtml(ctx, pin, parentId) {
   let more = `<button type="button" class="link sign-more" data-more="${id}">再找几个走到这一步的人</button>`;
   if (view.busy.has(key)) more = searching("看山正在去知乎找…");
   else if (view.errors.has(key)) more = inlineError(view.errors.get(key), `data-more="${id}"`, "");
-  else if (view.noMore.has(pin.id)) more = '<span class="sign-none">这一步暂时没找到更多人</span>';
+  else if (view.noMore.has(pin.id)) more = '<span class="sign-none" tabindex="-1">这一步暂时没找到更多人</span>';
   return `<div class="branch-sign${inClass(ctx, `sign:${pin.id}`)}" data-key="sign:${id}" data-sign="${id}" ` +
-    `data-from="${esc(parentId)}" data-from-name="${esc(authorOf(model.cards.get(parentId)))}">` +
+    `data-from="${esc(parentId)}" data-from-name="${esc(authorOf(model.cards.get(parentId)))}" tabindex="-1">` +
     `<p class="way-sign${pin.labelByAI ? " ai" : ""}"><span><b>${esc(pin.label)}</b>${pin.labelByAI ? "<small>看山归纳</small>" : ""}</span></p>` +
     more + "</div>";
 }
@@ -244,6 +266,7 @@ function signHtml(ctx, pin, parentId) {
 export function branchHtml(ctx, rootId) {
   const levels = branchLevels(ctx.model, ctx.view, rootId);
   if (!levels.length) return "";
+  for (const level of levels) for (const pin of level.pins) for (const id of pin.cardIds) ctx.view.opened.add(id);
   return `<div class="branch" data-branch="${esc(rootId)}">` + levels.map((level) => level.pins.map((pin) =>
     signHtml(ctx, pin, level.parentId) + pin.cardIds.map((id) => stopHtml(ctx, id, { pinId: pin.id })).join("")
   ).join("")).join("") + "</div>";
@@ -321,6 +344,14 @@ export function regretsHtml(model, journey) {
       basisHtml(model, item.from, onPage) + "</div></li>").join("") + "</ul></section>";
 }
 
+// 换路两头的原话都放，两段一样只放一次；两头都没有才放整段那一句
+function turnQuotes({ from_evidence: before, to_evidence: after, evidence }) {
+  if (before && before === after) return [["换路前、换到", before]];
+  const ends = [["换路前", before], ["换到", after]].filter(([, quote]) => quote);
+  if (ends.length) return ends;
+  return evidence ? [["", evidence]] : [];
+}
+
 export function turnsHtml(model, journey, now) {
   const onPage = new Set(placedCards(model).map((card) => card.id));
   if (!model.switches.length) return "";
@@ -332,7 +363,8 @@ export function turnsHtml(model, journey, now) {
         `<b aria-label="换到">→</b><span><i class="blaze ${to}" aria-hidden="true"></i>${esc(pathName(model, to))}</span></p>` +
         (turn.summary ? `<p class="turn-summary">${esc(turn.summary)}<small>由 AI 从原文中整理</small></p>` : "") +
         basisHtml(model, [cardId], onPage) +
-        (turn.evidence ? `<figure class="turn-evidence"><blockquote>${esc(turn.evidence)}</blockquote>${footHtml(card, now)}</figure>` : "") +
+        turnQuotes(turn).map(([label, quote]) => '<figure class="turn-evidence">' + (label ? `<figcaption>${label}</figcaption>` : "") +
+          `<blockquote>${esc(quote)}</blockquote>${footHtml(card, now)}</figure>`).join("") +
         "</li>";
     }).join("") + "</ul></section>";
 }
@@ -414,7 +446,7 @@ export function miniMapSvg(model, journey, view, reached = new Set()) {
       for (const pinId of model.childPins.get(parentId) ?? []) {
         for (const id of byVotes(model, model.pins.get(pinId).cardIds)) {
           const at = { x: MINI.road[path] + MINI.out[path] * 9 * Math.min(depth, 2), row: row += 1 };
-          add(id, visible.has(id), from, at, "twig");
+          add(id, visible.has(id) || view.opened.has(id), from, at, "twig");
           branch(id, at, depth + 1);
         }
       }

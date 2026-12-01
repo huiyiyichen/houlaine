@@ -34,6 +34,7 @@ import { newWalkView, trunkCards, walkContext, walkHtml } from "./walk.js";
     tagHistory: [],
     pathShown: "a",
     views: {},        // 每个路口走到哪了：开着哪条支路、哪些开关
+    switches: {},     // 每个路口开着的开关，存进会话，刷新后照原样
     previews: {},     // 预置路口的数据：追问页要先知道回答能不能打开开关
     myNodes: {},      // 你自己长上去的枝，只在本次浏览里
     replay: false,
@@ -219,7 +220,9 @@ import { newWalkView, trunkCards, walkContext, walkHtml } from "./walk.js";
   }
 
   function buildPersistPayload() {
+    Object.keys(state.views).forEach(function (id) { state.switches[id] = Array.from(state.views[id].concernsOn); });
     return {
+      switches: state.switches,
       situation: state.situation || "",
       tags: Array.isArray(state.tags) ? state.tags.slice(0, 10) : [],
       pathShown: state.pathShown === "b" ? "b" : "a",
@@ -264,6 +267,9 @@ import { newWalkView, trunkCards, walkContext, walkHtml } from "./walk.js";
       if (typeof parsed.situation === "string") state.situation = parsed.situation;
       if (Array.isArray(parsed.tags)) state.tags = parsed.tags.filter(function (t) { return typeof t === "string" && t; }).slice(0, 10);
       if (parsed.pathShown === "a" || parsed.pathShown === "b") state.pathShown = parsed.pathShown;
+      Object.entries(parsed.switches || {}).forEach(function (entry) {
+        if (Array.isArray(entry[1])) state.switches[entry[0]] = entry[1].filter(function (key) { return typeof key === "string"; });
+      });
       if (parsed.outline && typeof parsed.outline === "object" && parsed.outline.id && Array.isArray(parsed.outline.questions)) {
         state.outline = parsed.outline;
       }
@@ -746,7 +752,7 @@ import { newWalkView, trunkCards, walkContext, walkHtml } from "./walk.js";
     var preview = outline && outline.prepared && state.previews[outline.id];
     if (!question || !preview) return "";
     var tags = question.options.map(function (option) { return option.tag; });
-    return concernsFromAnswers(buildModel(preview), tags).length ? "回答会打开地图上你在意的开关" : "";
+    return concernsFromAnswers(buildModel(preview), tags).length ? "回答会打开路上你在意的开关" : "";
   }
 
   function afterAsk() {
@@ -1070,7 +1076,10 @@ import { newWalkView, trunkCards, walkContext, walkHtml } from "./walk.js";
 
   /* ---------- 走一遍 ---------- */
   function viewFor(id) {
-    if (!state.views[id]) state.views[id] = newWalkView();
+    if (!state.views[id]) {
+      state.views[id] = newWalkView();
+      (state.switches[id] || []).forEach(function (key) { state.views[id].concernsOn.add(key); });
+    }
     return state.views[id];
   }
 
@@ -1121,6 +1130,10 @@ import { newWalkView, trunkCards, walkContext, walkHtml } from "./walk.js";
       api: api,
       toast: toast,
       persist: persistSession,
+      // 深挖回来时发起它的那个画面已经收掉了：此刻要是还停在这个路口上，让现在的画面重画
+      settled: function (outcome) {
+        if (walkController && D === journey) walkController.settle(outcome);
+      },
       contribute: function (origin) {
         if (!origin) return beginInterview("", false, { fromWalk: true });
         beginInterview(origin.path, true, { origin: origin });
@@ -1130,15 +1143,24 @@ import { newWalkView, trunkCards, walkContext, walkHtml } from "./walk.js";
   }
 
   /* ---------- 把你写的后来长回路上 ---------- */
+  // 说的是不是进来时那个路口的那条路：岔路口名对得上，选的也不是另一条路
+  function sameFork(origin, title, choice) {
+    if (!origin || origin.title !== title) return false;
+    var other = origin.journey.paths && origin.journey.paths[origin.path === "a" ? "b" : "a"];
+    return choice !== (other && other.name);
+  }
+
+  // 从某个人那一步进来的，出题接口要知道是哪一步。quote 是别人的原话，只传给接口，页面上不拿它造句。
+  function pinFor(title, choice) {
+    var origin = state.pinOrigin;
+    return sameFork(origin, title, choice) && origin.pinLabel ? { label: origin.pinLabel, quote: origin.quote } : undefined;
+  }
+
   // 找出这段后来能长到哪个路口上。对不上任何一个就返回 null，不借别的路口顶替。
   function pinTarget() {
     if (!state.trace) return null;
     var origin = state.pinOrigin;
-    if (origin && origin.title === state.trace.title) {
-      var other = origin.path === "a" ? "b" : "a";
-      var otherName = origin.journey.paths && origin.journey.paths[other] && origin.journey.paths[other].name;
-      if (state.trace.choice !== otherName) return { journeyId: origin.journeyId, origin: origin };
-    }
+    if (sameFork(origin, state.trace.title, state.trace.choice)) return { journeyId: origin.journeyId, origin: origin };
     var journeyId = state.trace.presetId || (D && D.title === state.trace.title ? D.id : "");
     return journeyId ? { journeyId: journeyId, origin: null } : null;
   }
@@ -1193,8 +1215,9 @@ import { newWalkView, trunkCards, walkContext, walkHtml } from "./walk.js";
     D = journey;
     var paragraphs = (Array.isArray(state.draft.sections) ? state.draft.sections : []).map(function (s) { return s.text; }).filter(Boolean);
     if (!paragraphs.length) paragraphs = state.answers.filter(Boolean);
-    var mine = Object.assign({ id: "mine-" + Date.now(), path: spot.path, paragraphs: paragraphs, publishHref: draftPublishHref() },
-      placeFor(journey, spot));
+    // draft 是这一次的稿子：以后点这张卡上的复制，拿到的就是它
+    var mine = Object.assign({ id: "mine-" + Date.now(), path: spot.path, paragraphs: paragraphs, publishHref: draftPublishHref(),
+      draft: state.draft.text }, placeFor(journey, spot));
     if (!state.myNodes[D.id]) state.myNodes[D.id] = [];
     state.myNodes[D.id].push(mine);
     state.pathShown = spot.path;
@@ -1829,7 +1852,7 @@ import { newWalkView, trunkCards, walkContext, walkHtml } from "./walk.js";
       var selectedYear = state.laterYear || "";
 
       return pending(button, "准备问题…", function () {
-        return api("/api/interview", { title: topic, choice: choice, url: rawUrl });
+        return api("/api/interview", { title: topic, choice: choice, url: rawUrl, pin: pinFor(topic, choice) });
       }, function (trace) {
         state.trace = trace;
         state.laterStep = 0;
@@ -1955,10 +1978,18 @@ import { newWalkView, trunkCards, walkContext, walkHtml } from "./walk.js";
   });
 
   document.addEventListener("click", function (e) {
-    var copyPublish = e.target.closest("[data-copy-publish]");
-    if (copyPublish && state.draft && state.draft.text) {
+    // 路上“你”卡的复制拿那张卡自己的稿子；写作页上的拿眼前这份
+    var copyMine = e.target.closest("[data-copy-mine]");
+    var publishText = "";
+    if (copyMine) {
+      publishText = [].concat.apply([], Object.values(state.myNodes))
+        .find(function (node) { return node.id === copyMine.dataset.copyMine; }).draft;
+    } else if (e.target.closest("[data-copy-publish]") && state.draft) {
+      publishText = state.draft.text;
+    }
+    if (publishText) {
       if (navigator.clipboard) {
-        navigator.clipboard.writeText(state.draft.text).then(function () {
+        navigator.clipboard.writeText(publishText).then(function () {
           toast("草稿已复制，去知乎粘贴就能发");
         }, function () {
           toast("请先点「复制草稿」或选中草稿文字手动复制");
@@ -2193,9 +2224,7 @@ import { newWalkView, trunkCards, walkContext, walkHtml } from "./walk.js";
           trace: state.trace.trace || undefined,
           step: nextStep,
           qa: qaHistory,
-          pin: state.pinOrigin && state.pinOrigin.pinLabel
-            ? { label: state.pinOrigin.pinLabel, quote: state.pinOrigin.quote }
-            : undefined
+          pin: pinFor(state.trace.title, state.trace.choice)
         });
       }, function (res) {
         if (res && typeof res.question === "string" && res.question.trim()) {
@@ -2333,7 +2362,8 @@ import { newWalkView, trunkCards, walkContext, walkHtml } from "./walk.js";
             url: picked.url,
             kind: picked.kind,
             choiceHint: picked.choiceHint || ""
-          }
+          },
+          pin: pinFor(picked.title, picked.choiceHint || "")
         });
       }, function (trace) {
         state.trace = trace;
