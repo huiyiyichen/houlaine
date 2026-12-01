@@ -216,6 +216,10 @@ class Element {
   }
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
 
+  blur() {
+    if (this.doc.focused === this) this.doc.focused = null;
+  }
+
   // 和浏览器一样：不在页面上的、本来不能聚焦又没有 tabindex 的元素，都接不住焦点
   focus() {
     const able = this.hasAttribute("tabindex") || ["button", "input", "textarea", "select"].includes(this.localName) ||

@@ -30,7 +30,20 @@ export function trunkCards(model) {
   return trunk;
 }
 
-// 深挖回来的树合进手上这棵：同一个图钉（按 id）用回包里的，回包里没提到的原样留下。
+const sameSpot = (left, right) => left.path === right.path &&
+  left.parent?.type === right.parent?.type && left.parent?.cardId === right.parent?.cardId;
+
+// 回包里的这个图钉在手上叫什么。两处深挖从同一棵旧树长出来时，两个回包会各造一个同号、
+// 父卡却不同的图钉：不能当成一个，后到的换个号（serverId 记着它原来的号）。
+function localId(pins, pin) {
+  const known = [...pins.values()].find((item) => (item.id === pin.id || item.serverId === pin.id) && sameSpot(item, pin));
+  if (known) return known.id;
+  let id = pin.id;
+  for (let n = 2; pins.has(id); n += 1) id = `${pin.id}~${n}`;
+  return id;
+}
+
+// 深挖回来的树合进手上这棵：同一个图钉（号一样、挂的地方也一样）用回包里的，回包里没提到的原样留下。
 // 两处同时深挖时，晚到的回包可能是旧的，不能把另一边刚长出来的人和支路抹掉。
 // 每个人只能在一个图钉里：回包把谁放到了别处，就以回包为准。
 export function mergeTree(current, incoming) {
@@ -40,11 +53,29 @@ export function mergeTree(current, incoming) {
     pins.set(pin.id, { ...pin, cardIds: pin.cardIds.filter((id) => !placed.has(id)) });
   }
   for (const pin of incoming.pins) {
-    const kept = pins.get(pin.id)?.cardIds ?? [];
-    pins.set(pin.id, { ...pin, cardIds: [...pin.cardIds, ...kept] });
+    const id = localId(pins, pin);
+    const kept = pins.get(id)?.cardIds ?? [];
+    pins.set(id, { ...pin, id, ...(id === pin.id ? {} : { serverId: pin.id }), cardIds: [...pin.cardIds, ...kept] });
   }
   const switches = new Map([...(current?.switches ?? []), ...(incoming.switches ?? [])].map((item) => [item.cardId, item]));
   return { ...incoming, pins: [...pins.values()].filter((pin) => pin.cardIds.length), switches: [...switches.values()] };
+}
+
+// 深挖的结果记到旅程上：长出来的人接进树里，没找到的记下来。返回树有没有长。
+export function applyExpansion(journey, view, from, result) {
+  if (result.status === "grown") {
+    for (const card of result.addedCards ?? []) {
+      if (!journey.cards.some((item) => item.id === card.id)) journey.cards.push(card);
+    }
+    journey.tree = mergeTree(journey.tree, result.tree);
+    return true;
+  }
+  if (from.type === "pin") view.noMore.add(from.pinId);
+  else {
+    const card = journey.cards.find((item) => item.id === from.cardId);
+    if (card) card.laterSearch = "none";
+  }
+  return false;
 }
 
 // 页面按阶段排主路。主路上什么都没有、也没有空白卡的阶段不显示。

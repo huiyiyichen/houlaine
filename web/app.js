@@ -1,7 +1,7 @@
 import { esc, isArticleUrl, safeZhihuUrl, voiceHtml } from "./cards.js";
 import { mountWalk } from "./walk-view.js";
 import { buildModel, concernsFromAnswers, createRenderer, layoutFinding } from "./tree.js";
-import { newWalkView, trunkCards, walkContext, walkHtml } from "./walk.js";
+import { applyExpansion, newWalkView, trunkCards, walkContext, walkHtml } from "./walk.js";
 
 (function () {
   "use strict";
@@ -33,6 +33,7 @@ import { newWalkView, trunkCards, walkContext, walkHtml } from "./walk.js";
     tags: [],
     tagHistory: [],
     pathShown: "a",
+    journeys: {},     // 走过的路口这次浏览里一直拿着同一份：离开再回来，长出来的人和在等的请求都对得上
     views: {},        // 每个路口走到哪了：开着哪条支路、哪些开关
     switches: {},     // 每个路口开着的开关，存进会话，刷新后照原样
     previews: {},     // 预置路口的数据：追问页要先知道回答能不能打开开关
@@ -1108,6 +1109,11 @@ import { newWalkView, trunkCards, walkContext, walkHtml } from "./walk.js";
     }
     var model = buildModel(D, state.myNodes[D.id] || []);
     var view = viewFor(D.id);
+    // 刷新或换过数据以后：这个路口已经没有、或一个人都点不亮的开关丢掉。
+    // 不然所有卡都变暗，页面上却没有开关能关
+    view.concernsOn.forEach(function (key) {
+      if (!model.concerns.some(function (c) { return c.key === key; })) view.concernsOn.delete(key);
+    });
     return walkHtml(walkContext({ journey: D, model: model, view: view, now: NOW, pathShown: state.pathShown }), {
       heading: chars(D.title), sparseHtml: walkBanner(), walkerSrc: kanshan("stroll")
     });
@@ -1119,6 +1125,7 @@ import { newWalkView, trunkCards, walkContext, walkHtml } from "./walk.js";
     var journey = D;
     var landing = state.landing;
     state.landing = null;
+    state.journeys[journey.id] = journey;
     walkController = mountWalk(root, {
       journey: journey,
       view: viewFor(journey.id),
@@ -1130,9 +1137,14 @@ import { newWalkView, trunkCards, walkContext, walkHtml } from "./walk.js";
       api: api,
       toast: toast,
       persist: persistSession,
-      // 深挖回来时发起它的那个画面已经收掉了：此刻要是还停在这个路口上，让现在的画面重画
+      // 深挖回来时发起它的那个画面已经收掉了：此刻要是还在这个路口上，结果记到眼前这一份上，让现在的画面重画
       settled: function (outcome) {
-        if (walkController && D === journey) walkController.settle(outcome);
+        if (!D || D.id !== journey.id) return;
+        if (D !== journey && outcome.result) {
+          applyExpansion(D, viewFor(D.id), outcome.from, outcome.result);
+          persistSession();
+        }
+        if (walkController) walkController.settle(outcome);
       },
       contribute: function (origin) {
         if (!origin) return beginInterview("", false, { fromWalk: true });
@@ -1143,24 +1155,31 @@ import { newWalkView, trunkCards, walkContext, walkHtml } from "./walk.js";
   }
 
   /* ---------- 把你写的后来长回路上 ---------- */
-  // 说的是不是进来时那个路口的那条路：岔路口名对得上，选的也不是另一条路
-  function sameFork(origin, title, choice) {
+  // 写的是不是还是进来时那条路：岔路口名对得上，选的路名一字不差
+  function onOriginRoad(origin, title, choice) {
     if (!origin || origin.title !== title) return false;
-    var other = origin.journey.paths && origin.journey.paths[origin.path === "a" ? "b" : "a"];
-    return choice !== (other && other.name);
+    var road = origin.journey.paths && origin.journey.paths[origin.path];
+    return Boolean(road) && choice === road.name;
   }
 
-  // 从某个人那一步进来的，出题接口要知道是哪一步。quote 是别人的原话，只传给接口，页面上不拿它造句。
+  // 从某个人那一步进来的，出题接口要知道是哪一步。只传节点名（docs/13 4.3）：
+  // 去掉引号后要有 1 到 20 个字，不然整个不带，带了接口会拒绝整个采访
   function pinFor(title, choice) {
     var origin = state.pinOrigin;
-    return sameFork(origin, title, choice) && origin.pinLabel ? { label: origin.pinLabel, quote: origin.quote } : undefined;
+    if (!onOriginRoad(origin, title, choice)) return undefined;
+    var label = String(origin.pinLabel || "").replace(/[「」『』“”"＂]/g, "").trim();
+    var length = Array.from(label).length;
+    return length >= 1 && length <= 20 ? { label: label } : undefined;
   }
 
   // 找出这段后来能长到哪个路口上。对不上任何一个就返回 null，不借别的路口顶替。
   function pinTarget() {
     if (!state.trace) return null;
     var origin = state.pinOrigin;
-    if (sameFork(origin, state.trace.title, state.trace.choice)) return { journeyId: origin.journeyId, origin: origin };
+    // 还是那个路口：改了选的路就不自动挂回原处，让用户自己挑挂在哪
+    if (origin && origin.title === state.trace.title) {
+      return { journeyId: origin.journeyId, origin: onOriginRoad(origin, state.trace.title, state.trace.choice) ? origin : null };
+    }
     var journeyId = state.trace.presetId || (D && D.title === state.trace.title ? D.id : "");
     return journeyId ? { journeyId: journeyId, origin: null } : null;
   }
@@ -2257,7 +2276,7 @@ import { newWalkView, trunkCards, walkContext, walkHtml } from "./walk.js";
       if (!state.draft || !chooseTarget) return;
       return pending(t, "正在打开那个路口…", async function () {
         if (D && D.id === chooseTarget.journeyId) return D;
-        return storageCache.liveJourneys[chooseTarget.journeyId] ||
+        return state.journeys[chooseTarget.journeyId] || storageCache.liveJourneys[chooseTarget.journeyId] ||
           api("/api/journeys/" + encodeURIComponent(chooseTarget.journeyId));
       }, function (journey) {
         state.pinChoice = journey;
@@ -2440,8 +2459,9 @@ import { newWalkView, trunkCards, walkContext, walkHtml } from "./walk.js";
       state.seenOpening = true;
       var targetId = route.live ? route.journeyId : route.presetId;
       if (D && D.id === targetId) return go("walk", null, { fromHash: true });
-      if (route.live && storageCache.liveJourneys[targetId]) {
-        D = storageCache.liveJourneys[targetId];
+      var known = state.journeys[targetId] || (route.live && storageCache.liveJourneys[targetId]);
+      if (known) {
+        D = known;
         return go("walk", null, { fromHash: true });
       }
       try {

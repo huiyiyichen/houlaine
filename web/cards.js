@@ -1,4 +1,5 @@
 // 经历卡和卡上要排的字。引文只来自 card.text、event、later、concerns（展开时加上下文），一个字不改。
+import { endsSentence, startsSentence } from "./sentence-bounds.js";
 import { concernQuote } from "./tree.js";
 
 export function esc(value) {
@@ -36,31 +37,35 @@ const SENTENCE = /[^。！？!?…；;~～]*[。！？!?…；;~～]+[”’」�
 export const sentences = (text) => (String(text ?? "").match(SENTENCE) ?? []).map((part) => part.trim()).filter(Boolean);
 
 const STOP = /[。！？!?…；;~～]/;
-const CLOSERS = /[”’」』）)】》"\s]+$/;
-const OPEN_BREAK = /[\s”’」』）)】》]$/; // 空格、右引号、右括号。直引号分不出左右，不算
-const CLAUSE_BREAK = /[。！？!?…；;~～，,：:]/;
-const NEGATION = /[不没未别无非勿莫]/;
+const CLOSER = /[”’」』）)】》"]+$/;
+const QUESTION = /[？?]/;
+const NEXT_MARKS = /^[\s\p{P}~～]*/u; // 紧跟在后面的那一串标点
 
-function startsSentence(text, at, headIsStart) {
+// “上文”超长时是从前面截掉的，开头可能是半句
+function opensSentence({ text, kind }, at) {
   const before = text.slice(0, at);
-  if (!before.trim()) return headIsStart;
-  if (STOP.test(before.replace(CLOSERS, "").slice(-1))) return true;
-  // 隔着空格、右引号、右括号：往前这一小句里有否定词，就可能是“我并不 后悔”的后半截
-  return OPEN_BREAK.test(before) && !NEGATION.test(before.split(CLAUSE_BREAK).at(-1));
+  if (!before.trim()) return kind !== "before";
+  // 比后端多认一种：“……。”后面紧接着的是新的一句
+  const unquoted = before.replace(CLOSER, "");
+  return (unquoted !== before && STOP.test(unquoted.slice(-1))) || startsSentence(text, at);
 }
 
-// 后面紧跟句末标点也算到句末：后端给的引文可以不带那个标点
-const endsSentence = (text, sentence, end) =>
-  STOP.test(sentence.replace(CLOSERS, "").slice(-1)) || STOP.test(text[end] ?? "") || !text.slice(end).trim();
+function closesSentence({ text, kind }, sentence, end) {
+  const last = sentence.replace(CLOSER, "").slice(-1);
+  // 原文这里是问句、引文却不是问句：标上去就把问句说成了陈述
+  if (!QUESTION.test(last) && QUESTION.test(text.slice(end).match(NEXT_MARKS)[0])) return false;
+  if (STOP.test(last)) return true;
+  // “下文”超长时是从后面截掉的，段尾不一定是句尾
+  if (!text.slice(end).trim()) return kind !== "after";
+  return endsSentence(text, end);
+}
 
 // 一句引文在这段里“整句出现”的位置：从句首开始、到句末结束。只认这种，没有就是 -1。
 // 否则“我并不觉得后悔。”里的后半截，会被当成另一处单独的“后悔。”。
 function findSentence(paragraph, sentence) {
   const { text } = paragraph;
-  // “上文”超长时是从前面截掉的，开头可能是半句，不能当句首
-  const headIsStart = paragraph.kind !== "before";
   for (let at = text.indexOf(sentence); at >= 0; at = text.indexOf(sentence, at + 1)) {
-    if (startsSentence(text, at, headIsStart) && endsSentence(text, sentence, at + sentence.length)) return at;
+    if (opensSentence(paragraph, at) && closesSentence(paragraph, sentence, at + sentence.length)) return at;
   }
   return -1;
 }

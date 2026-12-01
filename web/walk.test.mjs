@@ -265,6 +265,65 @@ describe("走一遍：支路", () => {
     assert.equal(laid({ text: "导师说“随你。”后来换了组。", later: { quote: "后来换了组。" } }).length, 1);
   });
 
+  // [正文, 引文, 能不能就地标在正文上]
+  const placed = (rows) => {
+    for (const [body, quote, inPlace] of rows) {
+      const own = ["extra", "后来", quote, [`m-later ${quote}`]];
+      assert.deepEqual(laid({ text: body, later: { quote } }),
+        inPlace ? [["text", "", body, [`m-later ${quote}`]]] : [["text", "", body, []], own], `${body} ｜ ${quote}`);
+    }
+  };
+
+  test("返工 2：问句里的同字片段不是原话；空格只在两种情况算句界", () => {
+    placed([
+      ["后来我退学了？我当时并没退。", "后来我退学了", false],
+      ["后来我退学了……？我当时并没退。", "后来我退学了", false],
+      ["我在 2025 届毕业。", "届毕业。", false],
+      ["我并不， 后悔当初的决定。", "后悔当初的决定。", false],
+      ["后来换了组 后来去了公司。", "后来换了组", true]
+    ]);
+  });
+
+  test("返工 2：问号隔着空格、引号也算跟在后面；本身是问句的引文照常标", () => {
+    placed([
+      ["后来我退学了 ？我没有。", "后来我退学了", false],
+      ["有人问。后来我退学了”？我没有。", "后来我退学了", false],
+      ["我该退学吗？后来没退。", "我该退学吗？", true],
+      ["后来我退学了。你呢？", "后来我退学了。", true]
+    ]);
+    // 问句那一处不算，同样的字后面还有整句的一处就标那一处
+    const second = cardParagraphs({ id: "x", text: "后来我退学了？没有。后来我退学了！", later: { quote: "后来我退学了" }, concerns: [] });
+    assert.equal(second.length, 1);
+    assert.deepEqual(second[0].ranges.map((r) => r.start), [10]);
+  });
+
+  test("返工 2：空格两边、引号括号、分隔线都按后端的句界算", () => {
+    placed([
+      // 空格右边是字母或数字：多半是一句话中间
+      ["我进了公司 996 很忙。", "我进了公司", false],
+      // 往前 3 个字里或这一小句里有否定
+      ["我并不 打心底 信任他。", "信任他。", false],
+      ["他没来，我走了 后来换了组。", "后来换了组。", true],
+      // 右括号后面没有空格，不算新的一句
+      ["我看了《读博指南》后悔了。", "后悔了。", false],
+      ["我看了《读博指南》 后悔了。", "后悔了。", true],
+      ["读了三年 ------ 后来换了组。", "后来换了组。", true],
+      ["读了三年 ------ 后来换了组。", "读了三年", true],
+      ["我并不------信任他。", "信任他。", false],
+      // 分隔线两边没有空格也一样
+      ["读研那年很累------后来换了组。", "后来换了组。", true],
+      // 否定在上一小句、但离这儿不到 3 个字
+      ["我并没，真的 后悔当初的决定。", "后悔当初的决定。", false],
+      // 引文里的话带着引号收尾，后面直接接着写：整段引文照常标在原处
+      ["他说“我退学了。”然后走了。", "他说“我退学了。”然后走了。", true]
+    ]);
+  });
+
+  test("返工 2：“下文”末尾可能是截掉后半句剩下的，不能当整句划线", () => {
+    const paragraphs = laid({ text: "读了三年。", contextAfter: "后来我退学了", later: { quote: "后来我退学了" } }, { context: true });
+    assert.deepEqual(paragraphs.map((p) => [p[0], p[3]]), [["text", []], ["after", []], ["extra", ["m-later 后来我退学了"]]]);
+  });
+
   test("“上文”开头可能是截掉前半句剩下的，不能当整句划线", () => {
     const paragraphs = laid({ text: "读了三年。", contextBefore: "后悔。", later: { quote: "后悔。" } }, { context: true });
     assert.deepEqual(paragraphs, [["before", "上文", "后悔。", []], ["text", "", "读了三年。", []], ["extra", "后来", "后悔。", ["m-later 后悔。"]]]);
@@ -364,6 +423,15 @@ describe("走一遍：深挖回来的树", () => {
     assert.equal(mergeTree(base, { pins: [pin("p1", "a", ["a1", "a2"])] }).pins.find((item) => item.id === "p1").label, "岔口p1");
     const renamed = mergeTree(base, { pins: [{ ...pin("p1", "a", ["a1", "a2"]), label: "新名字" }] });
     assert.equal(renamed.pins.find((item) => item.id === "p1").label, "新名字");
+  });
+
+  test("同号不同父卡的图钉换过号以后，再回来的包还认得出是它", () => {
+    const base = sample().tree;
+    const under = (parentId, ids) => ({ pins: [...base.pins, pin("n1", "a", ids, after(parentId))], switches: [] });
+    const both = mergeTree(mergeTree(base, under("a5", ["x"])), under("a4", ["y"]));
+    const again = mergeTree(both, under("a4", ["y", "z"]));
+    assert.deepEqual(again.pins.filter((item) => item.id.startsWith("n1")).map((item) => [item.id, item.parent.cardId, item.cardIds]),
+      [["n1", "a5", ["x"]], ["n1~2", "a4", ["y", "z"]]]);
   });
 
   test("回包把人挪到了别的图钉：以回包为准，同一个人不会出现两次", () => {
