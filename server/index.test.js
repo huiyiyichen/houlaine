@@ -116,14 +116,17 @@ test("GET /api/hot-crossroad 缓存入选结果与空结果 6 小时，过滤风
 
 test("POST /api/journeys/:id/expand 累积深挖并隔离预置副本，守住单旅程和访客日限", async (t) => {
   const outline = { title: "留在上海还是回县城？", paths: { a: { name: "留在上海" }, b: { name: "回县城" } } };
+  const earlier = "我原先在县城跟着师傅做了多年工程项目。";
   const oldText = "我留在上海工作第二年搬到了市区，通勤开支却超过我刚入职时的预算，后来每月都重算一遍。";
   const base = {
     id: "test",
-    ...assembleJourney(outline, normalizeSources([{ Url: "https://www.zhihu.com/answer/9901", Excerpt: oldText }]), [
-      { key: "answer:9901", is_first_person: true, path: "a", stage: 1, quote: oldText }
+    ...assembleJourney(outline, normalizeSources([{ Url: "https://www.zhihu.com/answer/9901", Excerpt: earlier + oldText }]), [
+      { key: "answer:9901", is_first_person: true, path: "a", stage: 1, quote: oldText,
+        transition: { from: "b", to: "a", summary: "从县城搬到上海工作", from_evidence: earlier, to_evidence: oldText } }
     ])
   };
   const snapshotBefore = structuredClone(base);
+  assert.equal(snapshotBefore.map.transitions[0]?.from_evidence, earlier);
   const stories = ["折叠车", "合租", "调岗"].map((label, index) => ({
     label, Url: `https://www.zhihu.com/answer/${9902 + index}`, AuthorName: "县城工程师",
     Excerpt: `我回县城工作的第二年开始考虑${label}，每天从家到单位只要十分钟，终于能在晚饭前到家。`
@@ -163,6 +166,7 @@ test("POST /api/journeys/:id/expand 累积深挖并隔离预置副本，守住�
     assert.equal(result.remainingExpands, 2 - index);
     assert.ok(Array.isArray(result.graph.edges));
     assert.ok(Array.isArray(result.map.transitions));
+    assert.deepEqual(result.map.transitions, snapshotBefore.map.transitions);
     assert.ok(!result.gaps.some(({ path, stage }) => path === "b" && stage === 1));
   }
   assert.deepEqual((await get(visitorA)).cards.map(({ id }) => id), ["answer-9901", "answer-9902", "answer-9903", "answer-9904"]);

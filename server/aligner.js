@@ -144,10 +144,10 @@ function trimmedSpan(norm, start, end) {
   return { start, end };
 }
 
-function verifiedSpan(rawExcerpt, norm, span, minimum, maxLength) {
+function verifiedSpan(source, norm, span, minimum, maxLength) {
   const text = norm.slice(span.start, span.end);
   const length = Array.from(text).length;
-  return length >= minimum && length <= maxLength && verifiedQuote(rawExcerpt, text, minimum) === text
+  return length >= minimum && length <= maxLength && verifiedQuote(source, text, minimum) === text
     ? { text, span }
     : null;
 }
