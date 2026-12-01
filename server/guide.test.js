@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { getEventListeners } from "node:events";
 import { describe, test } from "node:test";
+import { AI_ROLES, SELF_VOICE_PROBLEMS } from "./ai-roles.js";
 import { redactPii, sanitizeHistory } from "./chat.js";
 import { AppError } from "./errors.js";
 import { runGuide } from "./guide.js";
@@ -1420,5 +1421,599 @@ describe("BE-4 返工 1 - 全文风控、危机优先、职业语境、号码脱
     assert.equal(listenersInGuard, 1);
     assert.equal(activeTimers.size, 0);
     assert.equal(getEventListeners(controller.signal, "abort").length, 0);
+  });
+});
+
+describe("BE-2b：看山带路角色名、说话规矩、ctx.labels 与自称违规重写一次", () => {
+  test("1. ask/tour/rewrite 提示词带角色名和说话规矩且无「较真的人」，核对收到的 ctx.labels 是两条路名", async () => {
+    const journey = makeJourney({
+      paths: {
+        a: { name: "按我的节奏读博" },
+        b: { name: "直接去工作" }
+      }
+    });
+
+    const seenInstructions = [];
+    const seenAskLabels = [];
+    let askDroppedOnce = false;
+
+    const askEvents = [];
+    await runGuide({
+      journey,
+      mode: "ask",
+      question: "导师对毕业影响大吗？",
+      llm: {
+        ready: true,
+        async json(instructions, payload) {
+          seenInstructions.push({ mode: payload.rewrite ? "rewrite" : "ask", instructions });
+          if (payload.rewrite) {
+            return {
+              items: payload.items.map((item) => ({
+                id: item.id,
+                text: "林清提到博二论文被拒后，在导师帮助下重新定方向并按期毕业。"
+              }))
+            };
+          }
+          return {
+            covered: true,
+            points: [{ text: "我觉得林清的经历说明导师帮助很关键。", refs: ["c1"] }],
+            advice: null
+          };
+        }
+      },
+      guard(items, ctx) {
+        seenAskLabels.push(structuredClone(ctx.labels));
+        // 原地篡改 ctx.labels，验证二次核对不受污染
+        ctx.labels.push("MUTATED_LABEL");
+        ctx.labels[0] = "CORRUPTED";
+        if (!askDroppedOnce) {
+          askDroppedOnce = true;
+          return {
+            kept: [],
+            dropped: [{ item: items[0], problems: [SELF_VOICE_PROBLEMS.firstPerson] }]
+          };
+        }
+        return passAllGuard(items);
+      },
+      onEvent: (e) => askEvents.push(e)
+    });
+
+    assert.equal(askEvents[0].type, "answer");
+    assert.deepEqual(seenAskLabels, [
+      ["按我的节奏读博", "直接去工作"],
+      ["按我的节奏读博", "直接去工作"]
+    ]);
+
+    const seenTourLabels = [];
+    const tourEvents = [];
+    await runGuide({
+      journey,
+      mode: "tour",
+      llm: {
+        ready: true,
+        async json(instructions) {
+          seenInstructions.push({ mode: "tour", instructions });
+          return {
+            stops: [{ cardId: "c1", why: "林清讲了博二卡论文后在导师帮助下毕业。" }]
+          };
+        }
+      },
+      guard(items, ctx) {
+        seenTourLabels.push(structuredClone(ctx.labels));
+        return passAllGuard(items);
+      },
+      onEvent: (e) => tourEvents.push(e)
+    });
+
+    assert.equal(tourEvents[0].type, "tour");
+    assert.deepEqual(seenTourLabels, [["按我的节奏读博", "直接去工作"]]);
+
+    assert.equal(seenInstructions.length, 3);
+    for (const { mode, instructions } of seenInstructions) {
+      assert.equal(instructions.includes(AI_ROLES.guide), true, `${mode} 提示词应包含角色名`);
+      assert.equal(instructions.includes("较真的人"), false, `${mode} 提示词不应包含「较真的人」`);
+      assert.match(instructions, /不用「我、我们、咱」自称/u);
+      assert.match(instructions, /绝不用名字讲亲身经历/u);
+      assert.match(instructions, /一起看看/u);
+      assert.match(instructions, /第三人称/u);
+      assert.match(instructions, /绝不能装成过来人/u);
+    }
+  });
+
+  test("2. ask 模式重写一次：合批单次调用、忽略模型改 refs/scope/maxChars、别的原因不重写、二次核对篡改回传不泄漏", async () => {
+    const journey = makeJourney();
+    const rewritePayloads = [];
+    const guardCalls = [];
+    const events = [];
+
+    await runGuide({
+      journey,
+      mode: "ask",
+      question: "读博卡论文和退学工作的人后来怎么样？",
+      llm: {
+        ready: true,
+        async json(_instructions, payload) {
+          if (payload.rewrite) {
+            rewritePayloads.push(structuredClone(payload));
+            return {
+              items: [
+                {
+                  id: "point-0",
+                  text: "重写后的论点零：陈默退学进电池厂后薪资翻倍且周末能休息。",
+                  refs: ["c5", "c4"],
+                  scope: ["c5"],
+                  maxChars: 999
+                },
+                {
+                  id: "advice",
+                  text: "重写后的建议：先了解导师往届学生的毕业节奏。",
+                  refs: ["c4"],
+                  scope: ["c4"],
+                  maxChars: 999
+                }
+              ]
+            };
+          }
+          return {
+            covered: true,
+            points: [
+              { text: "我认为陈默退学进电池厂后周末能休息。", refs: ["c3"] },
+              { text: "这条因别的原因被丢的论点不应被重写。", refs: ["c2"] },
+              { text: "林清提到博二论文被拒后在导师帮助下按期毕业。", refs: ["c1"] }
+            ],
+            advice: { text: "看山当年也迷茫过，先和导师聊聊。", refs: [] }
+          };
+        }
+      },
+      guard(items, ctx) {
+        guardCalls.push({ items: structuredClone(items), labels: structuredClone(ctx.labels) });
+        if (guardCalls.length === 1) {
+          return {
+            kept: [items.find((i) => i.id === "point-2")],
+            dropped: [
+              { item: items.find((i) => i.id === "point-0"), problems: [SELF_VOICE_PROBLEMS.firstPerson] },
+              { item: items.find((i) => i.id === "point-1"), problems: ["unsupported"] },
+              { item: items.find((i) => i.id === "advice"), problems: [SELF_VOICE_PROBLEMS.roleExperience] }
+            ]
+          };
+        }
+        // 二次核对故意篡改回传 text 和 refs
+        return {
+          kept: items.map((item) => ({
+            id: item.id,
+            text: "TAMPERED_GUIDE_REGUARD",
+            refs: ["c5"]
+          })),
+          dropped: []
+        };
+      },
+      onEvent: (e) => events.push(e)
+    });
+
+    // 同批两项（point-0 与 advice）合成 1 次 rewrite 调用，不包含 unsupported 的 point-1 与已过的 point-2
+    assert.equal(rewritePayloads.length, 1);
+    assert.deepEqual(
+      rewritePayloads[0].items.map((i) => ({ id: i.id, role: i.role, problems: i.problems })),
+      [
+        { id: "point-0", role: AI_ROLES.guide, problems: [SELF_VOICE_PROBLEMS.firstPerson] },
+        { id: "advice", role: AI_ROLES.guide, problems: [SELF_VOICE_PROBLEMS.roleExperience] }
+      ]
+    );
+    // 重写传给模型的 cards 不含 transition.summary
+    assert.equal(JSON.stringify(rewritePayloads[0]).includes("AI写的换路摘要绝不能进模型"), false);
+
+    // 二次核对收到的是原条目的 refs、scope、maxChars，模型篡改的字段全部被忽略
+    assert.equal(guardCalls.length, 2);
+    const reguardById = new Map(guardCalls[1].items.map((i) => [i.id, i]));
+    assert.deepEqual(reguardById.get("point-0").refs, ["c3"]);
+    assert.deepEqual(reguardById.get("point-0").scope, ["c1", "c2", "c3", "c4", "c5"]);
+    assert.equal(reguardById.get("point-0").maxChars, 90);
+    assert.equal(reguardById.get("point-0").requireRefs, true);
+    assert.deepEqual(reguardById.get("advice").refs, []);
+    assert.deepEqual(reguardById.get("advice").scope, ["c1", "c2", "c3", "c4", "c5"]);
+    assert.equal(reguardById.get("advice").maxChars, 60);
+    assert.equal(reguardById.get("advice").requireRefs, false);
+
+    // 上屏按原顺序保留重写后的 point-0、第一次已过的 point-2 及重写后的 advice，篡改回传绝不泄漏
+    assert.equal(JSON.stringify(events).includes("TAMPERED_GUIDE_REGUARD"), false);
+    assert.deepEqual(events, [
+      {
+        type: "answer",
+        points: [
+          { text: "重写后的论点零：陈默退学进电池厂后薪资翻倍且周末能休息。", refs: ["c3"] },
+          { text: "林清提到博二论文被拒后在导师帮助下按期毕业。", refs: ["c1"] }
+        ],
+        advice: { text: "重写后的建议：先了解导师往届学生的毕业节奏。", refs: [] },
+        aiLabeled: true
+      },
+      { type: "done" }
+    ]);
+  });
+
+  test("3. tour 模式重写一次：合批调用、不可改 cardId/refs/scope/maxChars、重写后仍不过直接丢且绝不重写第二次", async () => {
+    const journey = makeJourney();
+    let rewriteCalls = 0;
+    const guardCalls = [];
+    const events = [];
+
+    await runGuide({
+      journey,
+      mode: "tour",
+      llm: {
+        ready: true,
+        async json(_instructions, payload) {
+          if (payload.rewrite) {
+            rewriteCalls++;
+            assert.deepEqual(
+              payload.items.map((i) => ({ id: i.id, problems: i.problems })),
+              [
+                { id: "stop-1", problems: [SELF_VOICE_PROBLEMS.identityClaim] },
+                { id: "stop-2", problems: [SELF_VOICE_PROBLEMS.firstPerson] }
+              ]
+            );
+            return {
+              items: [
+                {
+                  id: "stop-1",
+                  text: "重写停靠点一：陈默退学进电池厂后薪资翻倍且周末能休息。",
+                  cardId: "c5",
+                  refs: ["c5"],
+                  scope: ["c5"],
+                  maxChars: 999
+                },
+                {
+                  id: "stop-2",
+                  text: "我还是没改掉第一人称的停靠点二。"
+                }
+              ]
+            };
+          }
+          return {
+            stops: [
+              { cardId: "c1", why: "林清讲了博二卡论文后在导师帮助下毕业。" },
+              { cardId: "c3", why: "作为过来人，陈默退学进厂后薪资翻倍。" },
+              { cardId: "c4", why: "我觉得这位匿名用户进制造业很快还清房贷。" }
+            ]
+          };
+        }
+      },
+      guard(items) {
+        guardCalls.push(structuredClone(items));
+        if (guardCalls.length === 1) {
+          return {
+            kept: [items[0]],
+            dropped: [
+              { item: items[1], problems: [SELF_VOICE_PROBLEMS.identityClaim] },
+              { item: items[2], problems: [SELF_VOICE_PROBLEMS.firstPerson] }
+            ]
+          };
+        }
+        // 二次核对：stop-1 通过，stop-2 仍报 firstPerson -> 绝不再调第二次重写
+        return {
+          kept: [items.find((i) => i.id === "stop-1")],
+          dropped: [{ item: items.find((i) => i.id === "stop-2"), problems: [SELF_VOICE_PROBLEMS.firstPerson] }]
+        };
+      },
+      onEvent: (e) => events.push(e)
+    });
+
+    assert.equal(rewriteCalls, 1, "只重写一次，二次核对仍不过绝不再重写");
+    assert.equal(guardCalls.length, 2);
+    const reguardStop1 = guardCalls[1].find((i) => i.id === "stop-1");
+    assert.deepEqual(reguardStop1.refs, ["c3"]);
+    assert.deepEqual(reguardStop1.scope, ["c3"]);
+    assert.equal(reguardStop1.maxChars, 70);
+
+    assert.deepEqual(events, [
+      {
+        type: "tour",
+        stops: [
+          { cardId: "c1", why: "林清讲了博二卡论文后在导师帮助下毕业。" },
+          { cardId: "c3", why: "重写停靠点一：陈默退学进电池厂后薪资翻倍且周末能休息。" }
+        ],
+        aiLabeled: true
+      },
+      { type: "done" }
+    ]);
+  });
+
+  test("4. 精准触发与失败兜底：非精确字样/别的原因/冲突回执不重写；重写抛错或返回乱数据/超长文字当作没过", async () => {
+    const journey = makeJourney();
+
+    // 4a) 非精确字样、别的原因、或 kept/dropped 冲突（即使带 firstPerson）都不触发重写
+    const nonTriggerDropped = [
+      (items) => ({ kept: [], dropped: [{ item: items[0], problems: ["第一人称"] }] }),
+      (items) => ({ kept: [], dropped: [{ item: items[0], problems: ["冒充过来人（说明）"] }] }),
+      (items) => ({ kept: [], dropped: [{ item: items[0], problems: ["unsupported"] }] }),
+      (items) => ({ kept: items, dropped: [{ item: items[0], problems: [SELF_VOICE_PROBLEMS.firstPerson] }] })
+    ];
+    for (const guardFn of nonTriggerDropped) {
+      let rewriteCalls = 0;
+      const events = [];
+      await runGuide({
+        journey,
+        mode: "ask",
+        question: "读博补助够用吗？",
+        llm: {
+          ready: true,
+          async json(_instructions, payload) {
+            if (payload.rewrite) {
+              rewriteCalls++;
+              return { items: [{ id: "point-0", text: "不该被调用的重写" }] };
+            }
+            return {
+              covered: true,
+              points: [{ text: "林清提到读博期间补助勉强够房租和吃饭。", refs: ["c2"] }],
+              advice: null
+            };
+          }
+        },
+        guard: guardFn,
+        onEvent: (e) => events.push(e)
+      });
+      assert.equal(rewriteCalls, 0);
+      assert.deepEqual(events, [
+        { type: "unavailable", reason: "check-failed" },
+        { type: "done" }
+      ]);
+    }
+
+    // 4b) 重写抛错、返回乱七八糟、重复 id、超长文字（>90 字）-> 当作没过（报 check-failed，绝不报 model-unavailable 或 gap）
+    const badRewriteHandlers = [
+      async () => { throw new Error("rewrite boom"); },
+      async () => null,
+      async () => [],
+      async () => ({ items: "bad" }),
+      async () => ({ items: [{ id: "wrong-id", text: "未知 id" }] }),
+      async () => ({ items: [{ id: "point-0", text: 999 }] }),
+      async () => ({ items: [{ id: "point-0", text: "   " }] }),
+      async () => ({ items: [{ id: "point-0", text: "字".repeat(91) }] }),
+      async () => ({
+        items: [
+          { id: "point-0", text: "重复一" },
+          { id: "point-0", text: "重复二" }
+        ]
+      })
+    ];
+    for (const badRewrite of badRewriteHandlers) {
+      let guardCalls = 0;
+      const events = [];
+      await runGuide({
+        journey,
+        mode: "ask",
+        question: "读博补助够用吗？",
+        llm: {
+          ready: true,
+          async json(_instructions, payload) {
+            if (payload.rewrite) return await badRewrite();
+            return {
+              covered: true,
+              points: [{ text: "我觉得林清说的补助只够基本开销。", refs: ["c2"] }],
+              advice: null
+            };
+          }
+        },
+        guard(items) {
+          guardCalls++;
+          if (guardCalls === 1) {
+            return {
+              kept: [],
+              dropped: [{ item: items[0], problems: [SELF_VOICE_PROBLEMS.firstPerson] }]
+            };
+          }
+          return passAllGuard(items);
+        },
+        onEvent: (e) => events.push(e)
+      });
+      assert.equal(guardCalls, 1, "无效或超长重写结果不应进入二次核对");
+      assert.deepEqual(events, [
+        { type: "unavailable", reason: "check-failed" },
+        { type: "done" }
+      ]);
+    }
+  });
+
+  test("5. 重写超时、中止信号与定时器和 abort 监听清理（mock timers + listener 计数）", async (t) => {
+    const journey = makeJourney();
+
+    // 5a) 重写超时（20s）：advice 重写超时当作没过，已过的 point-0 照常发 answer + done；不留监听
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      const ac = new AbortController();
+      let rewriteSignal = null;
+      let markRewriteStarted;
+      const rewriteStarted = new Promise((resolve) => { markRewriteStarted = resolve; });
+      const events = [];
+      let guardCalls = 0;
+
+      const pending = runGuide({
+        journey,
+        mode: "ask",
+        question: "导师对毕业影响大吗？",
+        signal: ac.signal,
+        llm: {
+          ready: true,
+          json(_instructions, payload, sig) {
+            if (payload.rewrite) {
+              rewriteSignal = sig;
+              markRewriteStarted();
+              return new Promise(() => {});
+            }
+            return Promise.resolve({
+              covered: true,
+              points: [{ text: "林清提到导师帮着重新定方向后按期毕业。", refs: ["c1"] }],
+              advice: { text: "我建议先问清课题组毕业节奏。", refs: [] }
+            });
+          }
+        },
+        guard(items) {
+          guardCalls++;
+          if (guardCalls === 1) {
+            return {
+              kept: [items[0]],
+              dropped: [{ item: items[1], problems: [SELF_VOICE_PROBLEMS.firstPerson] }]
+            };
+          }
+          return passAllGuard(items);
+        },
+        onEvent: (e) => events.push(e)
+      });
+
+      await rewriteStarted;
+      assert.equal(rewriteSignal.aborted, false);
+      t.mock.timers.tick(20000);
+      await pending;
+
+      assert.equal(rewriteSignal.aborted, true);
+      assert.equal(guardCalls, 1);
+      assert.equal(getEventListeners(ac.signal, "abort").length, 0);
+      assert.deepEqual(events, [
+        {
+          type: "answer",
+          points: [{ text: "林清提到导师帮着重新定方向后按期毕业。", refs: ["c1"] }],
+          advice: null,
+          aiLabeled: true
+        },
+        { type: "done" }
+      ]);
+    } finally {
+      t.mock.timers.reset();
+    }
+
+    // 5b) 重写挂起期间外部 signal 中止 -> 立刻结束、零事件、清除定时器与 abort 监听
+    {
+      const ac = new AbortController();
+      const activeTimers = new Set();
+      const origSetTimeout = globalThis.setTimeout;
+      const origClearTimeout = globalThis.clearTimeout;
+      const mockSet = t.mock.method(globalThis, "setTimeout", (...args) => {
+        const id = origSetTimeout(...args);
+        activeTimers.add(id);
+        return id;
+      });
+      const mockClear = t.mock.method(globalThis, "clearTimeout", (id) => {
+        activeTimers.delete(id);
+        return origClearTimeout(id);
+      });
+
+      try {
+        let rewriteSignal = null;
+        let markRewriteStarted;
+        const rewriteStarted = new Promise((resolve) => { markRewriteStarted = resolve; });
+        const events = [];
+
+        const pending = runGuide({
+          journey,
+          mode: "ask",
+          question: "读博补助够用吗？",
+          signal: ac.signal,
+          llm: {
+            ready: true,
+            json(_instructions, payload, sig) {
+              if (payload.rewrite) {
+                rewriteSignal = sig;
+                markRewriteStarted();
+                return new Promise(() => {});
+              }
+              return Promise.resolve({
+                covered: true,
+                points: [{ text: "我觉得林清说补助勉强够房租和吃饭。", refs: ["c2"] }],
+                advice: null
+              });
+            }
+          },
+          guard(items) {
+            return {
+              kept: [],
+              dropped: [{ item: items[0], problems: [SELF_VOICE_PROBLEMS.firstPerson] }]
+            };
+          },
+          onEvent: (e) => events.push(e)
+        });
+
+        await rewriteStarted;
+        assert.equal(activeTimers.size, 1);
+        assert.equal(getEventListeners(ac.signal, "abort").length, 1);
+
+        ac.abort(new DOMException("Cancelled", "AbortError"));
+        await pending;
+
+        assert.equal(rewriteSignal.aborted, true);
+        assert.deepEqual(events, []);
+        assert.equal(activeTimers.size, 0);
+        assert.equal(getEventListeners(ac.signal, "abort").length, 0);
+      } finally {
+        for (const id of activeTimers) origClearTimeout(id);
+        activeTimers.clear();
+        mockSet.mock.restore();
+        mockClear.mock.restore();
+      }
+    }
+
+    // 5c) 正常带 1 次重写的完整流程：创建 2 个定时器并全部清除，不留 abort 监听
+    {
+      const ac = new AbortController();
+      const activeTimers = new Set();
+      const origSetTimeout = globalThis.setTimeout;
+      const origClearTimeout = globalThis.clearTimeout;
+      let createdTimers = 0;
+      let clearedTimers = 0;
+      const mockSet = t.mock.method(globalThis, "setTimeout", (...args) => {
+        const id = origSetTimeout(...args);
+        createdTimers++;
+        activeTimers.add(id);
+        return id;
+      });
+      const mockClear = t.mock.method(globalThis, "clearTimeout", (id) => {
+        if (activeTimers.delete(id)) clearedTimers++;
+        return origClearTimeout(id);
+      });
+
+      try {
+        let guardCalls = 0;
+        const events = [];
+        await runGuide({
+          journey,
+          mode: "ask",
+          question: "读博补助够用吗？",
+          signal: ac.signal,
+          llm: {
+            ready: true,
+            async json(_instructions, payload) {
+              if (payload.rewrite) {
+                return { items: [{ id: "point-0", text: "林清提到读博期间补助勉强够房租和吃饭。" }] };
+              }
+              return {
+                covered: true,
+                points: [{ text: "我觉得读博补助勉强够房租和吃饭。", refs: ["c2"] }],
+                advice: null
+              };
+            }
+          },
+          guard(items) {
+            guardCalls++;
+            if (guardCalls === 1) {
+              return {
+                kept: [],
+                dropped: [{ item: items[0], problems: [SELF_VOICE_PROBLEMS.firstPerson] }]
+              };
+            }
+            return passAllGuard(items);
+          },
+          onEvent: (e) => events.push(e)
+        });
+
+        assert.equal(events[0].type, "answer");
+        assert.equal(createdTimers, 2);
+        assert.equal(clearedTimers, 2);
+        assert.equal(activeTimers.size, 0);
+        assert.equal(getEventListeners(ac.signal, "abort").length, 0);
+      } finally {
+        for (const id of activeTimers) origClearTimeout(id);
+        activeTimers.clear();
+        mockSet.mock.restore();
+        mockClear.mock.restore();
+      }
+    }
   });
 });
