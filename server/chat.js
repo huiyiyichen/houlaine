@@ -152,7 +152,7 @@ function cleanSingleLine(value, maxChars) {
   return chars.length <= maxChars ? cleaned : chars.slice(0, maxChars).join("").trimEnd();
 }
 
-function redactPii(text) {
+export function redactPii(text) {
   return text
     .replace(EMAIL_RE, "[已隐藏邮箱]")
     .replace(MOBILE_RE, "[已隐藏号码]");

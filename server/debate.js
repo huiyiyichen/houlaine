@@ -1,3 +1,4 @@
+import { redactPii } from "./chat.js";
 import { boundaries, screenRisk } from "./risk.js";
 import { plainExcerpt } from "./verify.js";
 
@@ -8,13 +9,14 @@ const MAX_CHARS = {
   open: 80,
   ask: 60,
   reply: 80,
-  sentence: 100,
+  because: 70,
   reason: 80,
   flipIf: 60,
   checkFirst: 60
 };
 
 const CONTROL_CHARS_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/gu;
+const QUOTED_SPAN_RE = /“([^”]+)”|「([^」]+)」|『([^』]+)』|"([^"]+)"/gu;
 const SENTENCE_END_RE = /[。.！？!?…]$/u;
 const SELF_LEAN_RE = /(?<![自忘无])我[^。！？!?；;，,]{0,6}(?:倾向|偏向)(?![和与跟及同、])/u;
 const VALID_LEANS = new Set(["a", "b", "unsure"]);
@@ -43,21 +45,29 @@ function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+function stripLongQuotes(text) {
+  return text.replace(QUOTED_SPAN_RE, (whole, g1, g2, g3, g4) => {
+    const inner = plainExcerpt(g1 ?? g2 ?? g3 ?? g4 ?? "");
+    return Array.from(inner).length >= 6 ? "" : whole;
+  });
+}
+
 function hasLeanMentionInBecause(because, pathAName, pathBName) {
-  if (SELF_LEAN_RE.test(because)) return true;
+  const text = stripLongQuotes(because);
+  if (SELF_LEAN_RE.test(text)) return true;
   const names = [...new Set([pathAName, pathBName].filter(Boolean))].map(escapeRegExp);
   if (!names.length) return false;
   const pattern = new RegExp(
     `(?:倾向|偏向)(?![和与跟及同、])(?:于[，,：:\\s]*|[：:\\s]*)[「『“"（(]*[^。！？!?；;，,：:]{0,6}(?:${names.join("|")})`,
     "u"
   );
-  return pattern.test(because);
+  return pattern.test(text);
 }
 
 function composeVerdictSentence(lean, rawBecause, pathAName, pathBName) {
   if (!VALID_LEANS.has(lean) || typeof rawBecause !== "string") return null;
-  const because = rawBecause.trim();
-  if (!because) return null;
+  const because = rawBecause.replace(CONTROL_CHARS_RE, "").trim();
+  if (!because || Array.from(because).length > MAX_CHARS.because) return null;
   if (hasLeanMentionInBecause(because, pathAName, pathBName)) return null;
   const prefix = lean === "a"
     ? `按你说的情况，我更倾向${pathAName}这条路，主要因为`
@@ -98,6 +108,19 @@ function extractCardQuotes(card, includeTransitionEvidence) {
   return quotes;
 }
 
+function parseCardYear(value) {
+  if (typeof value === "number") {
+    return Number.isInteger(value) && value >= 1990 && value <= 2100 ? value : null;
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!/^\d{4}$/.test(trimmed)) return null;
+    const year = Number(trimmed);
+    return year >= 1990 && year <= 2100 ? year : null;
+  }
+  return null;
+}
+
 function normalizeCard(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const id = typeof raw.id === "string" ? raw.id.trim() : "";
@@ -109,12 +132,7 @@ function normalizeCard(raw) {
     const from = raw.transition.from === "a" || raw.transition.from === "b" ? raw.transition.from : null;
     const to = raw.transition.to === "a" || raw.transition.to === "b" ? raw.transition.to : null;
     if (from && to && from !== to) {
-      const summary = cleanInputText(raw.transition.summary, 160) || null;
-      transition = {
-        from,
-        to,
-        ...(summary ? { summary } : {})
-      };
+      transition = { from, to };
     }
   }
 
@@ -123,8 +141,7 @@ function normalizeCard(raw) {
 
   const author = plainExcerpt(raw.author) || "知乎用户";
   const role = plainExcerpt(raw.role) || null;
-  const yearNum = Number(raw.year);
-  const year = Number.isInteger(yearNum) && yearNum >= 1990 && yearNum <= 2100 ? yearNum : null;
+  const year = parseCardYear(raw.year);
 
   return { id, path, author, role, year, quotes, transition };
 }
@@ -154,7 +171,7 @@ function toJudgeCard(card) {
     role: card.role,
     year: card.year,
     quotes: [...card.quotes],
-    ...(card.transition ? { transition: card.transition } : {})
+    ...(card.transition ? { transition: { from: card.transition.from, to: card.transition.to } } : {})
   };
 }
 
@@ -170,20 +187,29 @@ function sanitizeProfile(profile, journeyConcerns) {
     }
   }
 
-  const situation = cleanInputText(profile.situation, 500);
+  const situation = typeof profile.situation === "string"
+    ? cleanInputText(redactPii(profile.situation), 500)
+    : "";
   const concernsOn = Array.isArray(profile.concernsOn)
     ? [...new Set(
         profile.concernsOn
           .slice(0, 16)
           .map((item) => {
+            if (typeof item !== "string") return "";
             const key = cleanInputText(item, 64);
-            return key ? (concernLabelByKey.get(key) ?? key) : "";
+            if (!key) return "";
+            return concernLabelByKey.get(key) ?? cleanInputText(redactPii(item), 64);
           })
           .filter(Boolean)
       )]
     : [];
   const tags = Array.isArray(profile.tags)
-    ? [...new Set(profile.tags.slice(0, 16).map((item) => cleanInputText(item, 32)).filter(Boolean))]
+    ? [...new Set(
+        profile.tags
+          .slice(0, 16)
+          .map((item) => (typeof item === "string" ? cleanInputText(redactPii(item), 32) : ""))
+          .filter(Boolean)
+      )]
     : [];
 
   if (!situation && !concernsOn.length && !tags.length) return null;
@@ -295,14 +321,16 @@ function cloneGuardItem(item) {
   };
 }
 
-function extractDroppedId(entry) {
-  if (typeof entry === "string") return entry;
-  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return null;
-  if (typeof entry.id === "string") return entry.id;
-  if (entry.item && typeof entry.item === "object" && !Array.isArray(entry.item) && typeof entry.item.id === "string") {
-    return entry.item.id;
+function collectDroppedIds(entry, droppedIds) {
+  if (typeof entry === "string") {
+    droppedIds.add(entry);
+    return;
   }
-  return null;
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return;
+  if (typeof entry.id === "string") droppedIds.add(entry.id);
+  if (entry.item && typeof entry.item === "object" && !Array.isArray(entry.item) && typeof entry.item.id === "string") {
+    droppedIds.add(entry.item.id);
+  }
 }
 
 async function callGuard(guard, items, ctx, signal) {
@@ -326,8 +354,7 @@ async function callGuard(guard, items, ctx, signal) {
 
   const droppedIds = new Set();
   for (const entry of result.dropped) {
-    const id = extractDroppedId(entry);
-    if (id !== null) droppedIds.add(id);
+    collectDroppedIds(entry, droppedIds);
   }
 
   const keptById = new Map();
@@ -511,9 +538,11 @@ export async function runDebate({ journey, doubt, profile, llm, guard, signal, o
 
   const pathAName = cleanInputText(journey?.paths?.a?.name ?? journey?.paths?.a, 48) || "路线 A";
   const pathBName = cleanInputText(journey?.paths?.b?.name ?? journey?.paths?.b, 48) || "路线 B";
-  const cleanDoubt = cleanInputText(rawDoubt, 500);
+  const safeDoubt = redactPii(rawDoubt);
+  const safeSituation = redactPii(rawSituation);
+  const cleanDoubt = cleanInputText(safeDoubt, 500);
   const cleanProfile = sanitizeProfile(profile, journey?.concerns);
-  const userText = [rawSituation.trim(), rawDoubt.trim()].filter(Boolean).join("\n");
+  const userText = [safeSituation.trim(), safeDoubt.trim()].filter(Boolean).join("\n");
   const guardCtx = { cards: rawCards, userText };
 
   const cardIdsA = cardsA.map((card) => card.id);
@@ -759,7 +788,7 @@ export async function runDebate({ journey, doubt, profile, llm, guard, signal, o
       refs: sentenceRefs,
       scope: [...verdictScopeIds],
       requireRefs: true,
-      maxChars: MAX_CHARS.sentence
+      maxChars: Array.from(composedSentence).length
     };
     const flipIfItem = {
       id: "verdict-flipIf",
