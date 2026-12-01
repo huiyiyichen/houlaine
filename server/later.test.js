@@ -825,3 +825,215 @@ describe("suggestQuestions - 真实知乎母问题推荐、严格白名单校验
     assert.deepEqual(graceful.suggestedQuestions, []);
   });
 });
+
+describe("interview & nextQuestion - 带 pin 按缺口提问", () => {
+  const sampleTrace = {
+    title: "研二材料专业，纠结读博还是工作？",
+    excerpt: "我决定先去读博试试，就算延毕也认了，不想多年后总问如果。",
+    year: 2021,
+    url: "https://www.zhihu.com/question/1001/answer/2002",
+    kind: "answer"
+  };
+
+  test("带 pin 的固定第一问问到 label 且不加任何引号，后两问不变，且 pin 优先于 trace", async () => {
+    const res = await interview({
+      title: "读博还是工作",
+      choice: "读博",
+      pin: { label: "  论文发不出来  ", extraQuote: "别人原话不该出现" }
+    });
+    assert.equal(res.generatedByAi, false);
+    assert.deepEqual(res.questions, [
+      "走到论文发不出来这一步时，你那边发生了什么？",
+      "走到今天，哪件事是当初的你最没想到的？",
+      "如果现在有人站在这个路口，你最想让对方提前弄清楚什么？"
+    ]);
+    assert.equal(/[「」“”『』"'‘’]/u.test(res.questions[0]), false);
+
+    // 同时有 trace 和 pin 时，第一问按 pin 而非 trace
+    const both = await interview({
+      trace: sampleTrace,
+      pin: { label: "博二卡论文" }
+    });
+    assert.equal(both.generatedByAi, false);
+    assert.equal(both.questions[0], "走到博二卡论文这一步时，你那边发生了什么？");
+    assert.equal(/[「」“”『』"'‘’]/u.test(both.questions[0]), false);
+    assert.equal(both.questions[1], "走到今天，哪件事是当初的你最没想到的？");
+    assert.equal(both.questions[2], "如果现在有人站在这个路口，你最想让对方提前弄清楚什么？");
+  });
+
+  test("pin.label 里的高风险内容在 interview 和 nextQuestion 均被拦截且不调 LLM", async () => {
+    let called = 0;
+    const tripwire = { ready: true, async json() { called++; return {}; } };
+    const riskCases = [
+      ["抑郁症吃药还是硬扛", "health"],
+      ["手里闲钱买股票抄底", "money"],
+      ["被辞退去劳动仲裁", "law"],
+      ["活着没意思不想活", "crisis"]
+    ];
+
+    for (const [label, expectedRisk] of riskCases) {
+      await assert.rejects(
+        () => interview({ title: "读博还是工作", choice: "读博", pin: { label } }, tripwire),
+        (err) => err instanceof AppError && err.code === "TOPIC_BOUNDARY" && err.status === 422 && err.risk === expectedRisk
+      );
+      await assert.rejects(
+        () => nextQuestion({ ...NEXT_INTERVIEW, pin: { label } }, tripwire),
+        (err) => err instanceof AppError && err.code === "TOPIC_BOUNDARY" && err.status === 422 && err.risk === expectedRisk
+      );
+    }
+    assert.equal(called, 0);
+  });
+
+  test("interview 带 pin 时输入带 pin.label；模型把 label 加引号写成原话时退回固定问法", async () => {
+    let seenInstructions = "";
+    let seenPayload = null;
+
+    // 正常合规输出（未把 pin.label 当引号原话）
+    const okRes = await interview(
+      {
+        title: "读博还是工作",
+        choice: "读博",
+        trace: sampleTrace,
+        pin: { label: "论文发不出来", unused: "不透传" }
+      },
+      {
+        ready: true,
+        async json(instructions, payload) {
+          seenInstructions = instructions;
+          seenPayload = payload;
+          return {
+            questions: [
+              "走到论文发不出来那一步时，你最先做了哪件调整？",
+              "你当年写道「我决定先去读博试试」，后来哪件事最出乎意料？",
+              "如果有人现在站在同样路口，你最想提醒他提前弄清什么？"
+            ]
+          };
+        }
+      }
+    );
+    assert.equal(okRes.generatedByAi, true);
+    assert.deepEqual(seenPayload.pin, { label: "论文发不出来" });
+    assert.match(seenInstructions, /节点名/u);
+    assert.match(seenInstructions, /不是提问者说过的话/u);
+    assert.match(seenInstructions, /你写道/u);
+
+    // 模型在三问任意一问用 「」、“”、『』 或英文双引号把 pin.label 写成原话 -> 退回固定问法
+    const badOutputs = [
+      [
+        "你说过「论文发不出来」，当时是怎么熬过来的？",
+        "走到今天最让你意外的一件事是什么？",
+        "你最想提醒后来人提前问清什么？"
+      ],
+      [
+        "走到论文发不出来那一步时，你最先做了什么？",
+        "度过“论文发不出来”之后，哪件事最没想到？",
+        "你最想提醒后来人提前问清什么？"
+      ],
+      [
+        "走到论文发不出来那一步时，你最先做了什么？",
+        "走到今天最让你意外的一件事是什么？",
+        "对卡在『论文发不出来』的人你有什么提醒？"
+      ],
+      [
+        '遇到"论文发不出来"那阵子，你那边发生了什么？',
+        "走到今天最让你意外的一件事是什么？",
+        "你最想提醒后来人提前问清什么？"
+      ]
+    ];
+
+    for (const questions of badOutputs) {
+      const res = await interview(
+        { title: "读博还是工作", choice: "读博", pin: { label: "论文发不出来" } },
+        { ready: true, async json() { return { questions }; } }
+      );
+      assert.equal(res.generatedByAi, false);
+      assert.equal(res.questions[0], "走到论文发不出来这一步时，你那边发生了什么？");
+    }
+  });
+
+  test("nextQuestion 发给模型的输入带 pin.label，且模型把 label 加引号写成原话时退回固定问法", async () => {
+    let seenInstructions = "";
+    let seenPayload = null;
+    const baseInput = {
+      title: "读博还是工作",
+      choice: "读博",
+      pin: { label: "论文发不出来" },
+      step: 1,
+      qa: [
+        {
+          q: "走到论文发不出来这一步时，你那边发生了什么？",
+          a: "那半年天天改实验数据，后来和师兄一起换了方案。"
+        }
+      ]
+    };
+
+    const ok = await nextQuestion(baseInput, {
+      ready: true,
+      async json(instructions, payload) {
+        seenInstructions = instructions;
+        seenPayload = payload;
+        return { question: "你提到「天天改实验数据」，换方案之后最没想到的是什么？" };
+      }
+    });
+    assert.equal(ok.generatedByAi, true);
+    assert.equal(ok.step, 2);
+    assert.deepEqual(seenPayload.pin, { label: "论文发不出来" });
+    assert.match(seenInstructions, /节点名/u);
+    assert.match(seenInstructions, /不是提问者说过的话/u);
+
+    // 即使 qa[0].q 含 pin.label，pin.label 也不算用户给过的内容，模型加引号必须退回固定问法
+    const quotedPinCases = [
+      "你前面提到「论文发不出来」，后来最没想到什么变化？",
+      "面对“论文发不出来”那阵子，哪件事最让你意外？",
+      "熬过『论文发不出来』之后，生活里最没想到的是什么？",
+      '卡在"论文发不出来"那一步时，后来最意外的转折是什么？'
+    ];
+    for (const question of quotedPinCases) {
+      const res = await nextQuestion(baseInput, {
+        ready: true,
+        async json() { return { question }; }
+      });
+      assert.deepEqual(res, {
+        question: "走到今天，哪件事是当初的你最没想到的？",
+        step: 2,
+        generatedByAi: false
+      });
+    }
+  });
+
+  test("不合法的 pin 在 interview 和 nextQuestion 都抛 INTERVIEW_INPUT，边界 1 字和 20 字放行", async () => {
+    let called = 0;
+    const tripwire = { ready: true, async json() { called++; return {}; } };
+    const badPins = [
+      "论文发不出来",
+      123,
+      ["论文发不出来"],
+      {},
+      { label: null },
+      { label: 42 },
+      { label: "" },
+      { label: "   \t\n  " },
+      { label: "！！！。。。" },
+      { label: "字".repeat(21) },
+      { label: "<b>论文卡壳</b>" }
+    ];
+
+    for (const pin of badPins) {
+      await assert.rejects(
+        () => interview({ title: "读博还是工作", choice: "读博", pin }, tripwire),
+        (err) => err instanceof AppError && err.code === "INTERVIEW_INPUT"
+      );
+      await assert.rejects(
+        () => nextQuestion({ ...NEXT_INTERVIEW, pin }, tripwire),
+        (err) => err instanceof AppError && err.code === "INTERVIEW_INPUT"
+      );
+    }
+    assert.equal(called, 0);
+
+    // 边界：1 字和 20 字合法
+    const oneChar = await interview({ title: "读博还是工作", choice: "读博", pin: { label: "钱" } });
+    assert.equal(oneChar.questions[0], "走到钱这一步时，你那边发生了什么？");
+    const twentyChars = await interview({ title: "读博还是工作", choice: "读博", pin: { label: "博".repeat(20) } });
+    assert.equal(twentyChars.questions[0], `走到${"博".repeat(20)}这一步时，你那边发生了什么？`);
+  });
+});
