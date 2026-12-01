@@ -36,7 +36,7 @@ const INLINE_SLOT_RE = /\[[ce]:[^\]]*\]/gu;
 const CONTROL_CHARS_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/gu;
 const KEYBOARD_SMASH_RE = /(?:asdf|sdfg|dfgh|fghj|ghjk|hjkl|qwer|zxcv|xcvb|cvbn|vbnm|abcd|efgh|ijkl|mnop|qrst|uvwx)/;
 const EMAIL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
-const MOBILE_RE = /(?<!\d)1[3-9]\d{9}(?!\d)/g;
+const MOBILE_RE = /(?:\+86[ \t\-－]{0,3}|(?<!\d))1[3-9]\d(?:[ \t\-－]{0,3}\d{4}){2}(?!\d)/g;
 const SPAM_WEB_RE = /(?:加微[信号]?|加V[:：]?|扫码领(?:取)?资料|免费领(?:取)?资料|私信领取|训练营报名|保过班|包过班|代写论文|点击下方链接咨询)/u;
 const GENERIC_FOLLOWUP_QUERY_RE = /^(?:那|然后|还有|具体|展开|详细|再|继续|说说|讲讲|介绍一下|解释一下|怎么办|然后呢|还有吗|具体说说|展开说说|详细说说|为什么|为啥|怎么回事|真的吗|靠谱吗|值吗|值得吗|好吗|难吗)+$/u;
 const QUESTION_LEAD_FILLER_RE = /^(?:请问|想问一下|我想问一下|我想问|帮我问下|帮我看看|看山|能告诉我|可以告诉我|想了解下|想了解一下|想知道|那|如果|要是)[，,、\s]*/gu;
@@ -361,7 +361,7 @@ export function sanitizeHistory(rawHistory) {
     const rawText = typeof entry.text === "string"
       ? entry.text
       : (typeof entry.content === "string" ? entry.content : "");
-    const text = redactPii(cleanText(rawText, MAX_HISTORY_TEXT_LENGTH));
+    const text = cleanText(redactPii(rawText), MAX_HISTORY_TEXT_LENGTH);
     if (!text) continue;
     normalized.push({ role, text });
   }
