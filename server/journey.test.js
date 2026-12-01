@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { test } from "node:test";
+import { alignPresetQuote, enrichSnapshot } from "../scripts/refresh-presets.mjs";
 import { AppError, publicError } from "./errors.js";
 import {
   assembleJourney,
@@ -21,9 +22,10 @@ import {
   sanitizeBadge,
   understand
 } from "./journey.js";
+import { expandToSentence, sentenceAligned } from "./verify.js";
 import { createLlm } from "./llm.js";
 import { loadPrepared } from "./prepared.js";
-import { stageNames, undatedStageName } from "./presets.js";
+import { presets, stageNames, undatedStageName } from "./presets.js";
 import { boundaries, enforceRisk, screenRisk } from "./risk.js";
 import { createZhihu, normalizeSources, shanghaiYear } from "./zhihu.js";
 
@@ -119,6 +121,7 @@ test("buildJourney 恢复实体解码后的引文物理切片，双端改道和�
   const conditionEvidence = "通勤时间终于缩短到半小时";
   const factor = { id: "fac_commute", label: "通勤半径", evidence: conditionEvidence };
   const legacy = { from: "a", to: "b", summary: "退学后进入企业做研发", evidence: before + destination };
+  const dual = { ...legacy, from_evidence: before, to_evidence: destination };
   const result = await buildJourney(outline, ["通勤", "收入", "家庭"], {
     quotaExhausted: true,
     search: async () => [
@@ -132,12 +135,12 @@ test("buildJourney 恢复实体解码后的引文物理切片，双端改道和�
         { key: "answer:9801", is_first_person: true, path: "b", stage: 4,
           quote: quote.replace(/[，。]/gu, "").replace(/[“”]/gu, '"'), outcome: "switched",
           conditions: { [axis.id]: { weight: 0.8, evidence: conditionEvidence } }, factors: [factor],
-          transition: { ...legacy, from_evidence: before, to_evidence: destination } },
+          transition: dual },
         { key: "answer:9802", is_first_person: true, path: "a", stage: 1, quote: other, outcome: "switched",
           transition: { ...legacy, from_evidence: "我读博第二年顺利做完第一轮实验", to_evidence: destination } }
       ] };
       if (instructions.startsWith("独立复核")) return { items: [
-        { id: "answer-9801", path: "b", stage: 4, path_evidence: "去了企业做研发", transition: legacy },
+        { id: "answer-9801", path: "b", stage: 4, path_evidence: "去了企业做研发", transition: dual },
         { id: "answer-9802", path: "a", stage: 1, path_evidence: "我读博第二年", stage_evidence: "第二年" }
       ] };
       assert.deepEqual(input.cards[0].factors.find(({ id }) => id === factor.id), factor);
@@ -158,7 +161,7 @@ test("buildJourney 恢复实体解码后的引文物理切片，双端改道和�
   assert.equal(opposite.transition, undefined);
   assert.equal(opposite.outcome, null);
   assert.ok(!result.graph.edges.some(({ layer, source }) => layer === "card_to_outcome" && source === opposite.id));
-  assert.deepEqual(card.transition, { ...legacy, from_evidence: before, to_evidence: destination });
+  assert.deepEqual(card.transition, { ...dual, evidence: before + quote, to_evidence: quote });
   assert.equal(result.map.transitions.length, 1);
   assert.deepEqual(result.map.transitions[0], { card: card.id, ...card.transition, author: card.author, year: card.year, url: card.url });
   assert.deepEqual(result.graph.outcomes.map(({ id }) => id), ["steady", "struggle", "regret", "switched"]);
@@ -243,7 +246,10 @@ test("追问标签不足时保留模型的原题，关注点可以只有两项�
   ]) {
     const questions = asks.map((ask) => ({ ask, options: choices }));
     const outline = await understand(treeOutline.title, {
-      json: async () => ({ ...treeOutline, risk: "none", ambiguous: false, questions })
+      json: async (instructions) => {
+        assert.match(instructions, /尽量给出 3 个不同的具体标签，但不要为了凑数硬编标签或改题/u);
+        return { ...treeOutline, risk: "none", ambiguous: false, questions };
+      }
     });
     assert.deepEqual(outline.questions, questions);
     const journey = assembleJourney(outline, [], [], {}, ["房租"]);
@@ -267,6 +273,78 @@ test("模型事件超过两句时用卡片原话，按照替换后的位置核�
     { id: "answer-9918", text: selected, event: { quote: selected }, later: { quote: later } },
     { id: "answer-9919", text: selected, event: { quote: selected }, later: null }
   ]);
+});
+
+test("分隔线前的原话可作卡片正文，后来从分隔线后取句", () => {
+  const quote = "我在大城市投了整整三个星期的简历，最后还是带着攒下的积蓄搬回了老家";
+  const later = "后来我在家附近找到了工作。";
+  const sources = normalizeSources([{ Url: "https://www.zhihu.com/answer/9854", ContentText: quote + "---" + later }]);
+  const assessment = { key: "answer:9854", is_first_person: true, path: "b", stage: 0,
+    quote, event: { quote }, later: { quote: later } };
+  const journey = assembleJourney(treeOutline, sources, [assessment], {}, [], undefined, { strictQuality: true });
+  assert.equal(journey.cards.length, 1);
+  assert.equal(journey.cards[0].text, quote);
+  assert.deepEqual(journey.cards[0].later, { quote: later });
+});
+
+test("补全含表情的否定句后仍保留卡片，原话和后悔结论不反义", () => {
+  const tail = "后悔读博，当时做这个决定时老师和家里都给了我很多支持。";
+  const quote = "我到现在也没😅有 " + tail;
+  const sources = normalizeSources([{ Url: "https://www.zhihu.com/answer/9856", ContentText: quote }]);
+  const { cards: [card] } = assembleJourney(treeOutline, sources, [
+    { key: "answer:9856", is_first_person: true, path: "a", stage: 0, quote: tail, event: { quote: tail } }
+  ]);
+  assert.ok(card);
+  assert.equal(card.text, quote);
+  assert.deepEqual(card.event, { quote });
+  assert.equal(card.outcome, null);
+});
+
+test("前后文超出 120 字时先按完整分隔线切开，保留紧邻引文的文字", () => {
+  const quote = "我在上海工作的第二年搬到单位旁边，晚上回家更早，也能按时吃饭了。";
+  const before = "乙".repeat(118);
+  const after = "甲".repeat(118);
+  const source = `上文---${before} ${quote} ${after}---后文。`;
+  const sources = normalizeSources([{ Url: "https://www.zhihu.com/answer/9855", ContentText: source }]);
+  const { cards: [card] } = assembleJourney(treeOutline, sources, [
+    { key: "answer:9855", is_first_person: true, path: "a", stage: 1, quote }
+  ]);
+  assert.ok(card);
+  assert.equal(card.contextBefore, before);
+  assert.equal(card.contextAfter, after);
+});
+
+test("预置刷新拒绝漏字候选，只接受可逐字核对的标点恢复", () => {
+  const source = "我刚入职的第二年并没有换部门，当时还在原来的项目组跟同事一起处理现场问题。";
+  assert.equal(alignPresetQuote(source, source.replace("没", "")), null);
+  assert.equal(alignPresetQuote(source, source.replace(/[，。]/gu, ""))?.text, source);
+  const beforeDivider = "我在大城市投了整整三个星期的简历，最后还是带着攒下的积蓄搬回了老家";
+  assert.equal(alignPresetQuote(beforeDivider + "---后来我在家附近找到了工作。", beforeDivider)?.text, beforeDivider);
+});
+
+test("远处否定词挡住三个半句探针，刷新只接收带否定的整句", () => {
+  const trust = "信任这位导师，组里很多事情他都交给师兄师姐拿主意，我后来只好自己联系别的组做实验。";
+  const regret = "后悔读博，组里很多事情他都交给师兄师姐拿主意，我后来只好自己联系别的组做实验。";
+  for (const [source, tail, expected] of [
+    ["我并不--- 打心底 " + trust, trust, null],
+    ["我并不 打心底 " + trust, trust, "我并不 打心底 " + trust],
+    ["我并没有像别人那样 " + regret, regret, "我并没有像别人那样 " + regret],
+    ["我并不打心底---" + trust, trust, null]
+  ]) {
+    assert.equal(sentenceAligned(source, tail), false, source);
+    assert.equal(expandToSentence(source, tail)?.quote ?? null, expected, source);
+    assert.equal(alignPresetQuote(source, tail)?.text ?? null, expected, source);
+  }
+  assert.equal(hasAffirmativeRegret("我并没有像别人那样 " + regret), false);
+});
+
+test("预置刷新两侧上下文先切分隔线再截长度", () => {
+  const quote = "我在上海工作的第二年搬到单位旁边，晚上回家更早，也能按时吃饭了。";
+  const before = "乙".repeat(118);
+  const after = "甲".repeat(118);
+  const result = alignPresetQuote(`上文---${before} ${quote} ${after}---后文。`, quote);
+  assert.equal(result?.text, quote);
+  assert.deepEqual([result.contextBefore, result.contextAfter], [before, after]);
 });
 
 test("每条路独立分组，陌生、重复和跨路 ID 或调用失败会使该路回到核对后阶段", async (t) => {
@@ -385,7 +463,7 @@ test("expandBranch 定向并发搜词与母问题长尾召回，审验新增卡�
   assert.equal(journey.cards[0].counterExampleId, null);
   assert.deepEqual(result.graph.factors.find(({ id }) => id === factor.id).cardIds, ["answer-9901", added.id]);
   assert.equal(result.map.transitions[0].from_evidence, from);
-  assert.equal(result.map.transitions[0].to_evidence, to);
+  assert.equal(result.map.transitions[0].to_evidence, text);
   assert.ok(journey.gaps.some(({ path, stage }) => path === "b" && stage === 1));
   assert.ok(!result.gaps.some(({ path, stage }) => path === "b" && stage === 1));
 
@@ -608,6 +686,27 @@ test("反统计正则拦掉全部扩展统计词，且保留正常经历措辞",
   assert.equal(okRes.map.a.length, 1);
 });
 
+test("后悔判定检查同一小句的否定词并保留明确后悔", () => {
+  for (const text of [
+    "我并没有像别人那样 真心后悔自己当初选择继续读博。",
+    "我并没有像别人那样真心后悔自己当初选择继续读博。",
+    "我绝不---会因为当初选择继续读博后悔。"
+  ]) assert.equal(hasAffirmativeRegret(text), false, text);
+  for (const text of [
+    "没想到现在这么后悔。",
+    "我非常后悔当初读博。",
+    "我不得不说，很后悔读博。"
+  ]) assert.equal(hasAffirmativeRegret(text), true, text);
+});
+
+test("后悔判定保留冒号两侧的假设句和反悔句", () => {
+  for (const [text, expected] of [
+    ["我只怕一件事：后悔自己当初选了继续读博。", false],
+    ["我当时担心的是：以后会后悔回老家。", false],
+    ["如果再来一次：我肯定不会选读博。", true]
+  ]) assert.equal(hasAffirmativeRegret(text), expected, text);
+});
+
 test("后悔核对严格排除否定句，仅当原话含肯定后悔或遗憾时放行", () => {
   const negatedQuotes = [
     "走完这三年回过头看，我真的一点也不后悔，反而觉得早点离开校园是对的。",
@@ -793,6 +892,7 @@ test("prepared.js 清理 opening 的 author 与 asks，并按 Asia/Shanghai 输�
           CommentInfoList: [
             { Content: "  <em>后来呢</em>，现在怎么样了？  " },
             { Content: "纯路过点赞" },
+            { Content: "求后续---之后怎么样了？" },
             { Content: "蹲一个后续&amp;祝福" }
           ]
         },
@@ -809,7 +909,8 @@ test("prepared.js 清理 opening 的 author 与 asks，并按 Asia/Shanghai 输�
       ],
       assessments: [
         { key: "answer:100", is_first_person: true, path: "a", stage: 0, outcome: "steady",
-          quote: legacyText.slice(1), conditions: { cond_money: { weight: 0.85, evidence: quote } } },
+          quote: legacyText.slice(1), conditions: { cond_money: { weight: 0.85, evidence: quote } },
+          transition: { from: "b", to: "a", summary: "多数人辞职后选择搬家", from_evidence: "我决定辞掉北京的工作", to_evidence: "回到省会" } },
         { key: "answer:200", is_first_person: true, path: "b", stage: 1, outcome: "regret",
           quote: "毕业后我直接去企业工作了，头两年每天都在跑现场，收获比想象中更踏实。",
           concerns: [{ key: "钱", quote: income }, { key: "导师", quote: "我进组以后每周都要和导师讨论进度。" }] }
@@ -821,6 +922,7 @@ test("prepared.js 清理 opening 的 author 与 asks，并按 Asia/Shanghai 输�
     await writeFile(join(dir, "phd.json"), JSON.stringify(snapshot), "utf8");
     const { prepared, opening } = await loadPrepared(pathToFileURL(dir + "/"));
     const cards = prepared.get("phd").cards;
+    assert.equal(cards[0].transition, null);
     assert.deepEqual(cards.map(({ outcome, later }) => [outcome, later]), [[null, null], [null, null]]);
     assert.equal(cards[0].text, legacyText);
     assert.deepEqual(cards[0].event, { quote: legacyText });
@@ -2037,6 +2139,131 @@ test("明确二选一（「找工作还是考研？」等）不误弹补充卡�
   assert.ok(broad.clarify && broad.clarify.suggestions.length === 2);
 });
 
+test("装配拒绝新提取的单端改道，预置仍认旧单段证据", () => {
+  const text = "我毕业后进了企业做质量工程师，每天跟着前辈在车间记录问题，再把处理结果交给主管。";
+  const sources = normalizeSources([{ Url: "https://www.zhihu.com/answer/9021", ContentText: text }]);
+  const transition = { from: "a", to: "b", summary: "读博退学后转去企业工作", evidence: "我毕业后进了企业做质量工程师" };
+  const assessment = { key: "answer:9021", is_first_person: true, path: "b", stage: 1, quote: text };
+  const outline = { title: "读博还是工作", paths: { a: { name: "读博" }, b: { name: "工作" } } };
+  for (const endpoints of [{}, { from_evidence: text }, { to_evidence: text }]) {
+    const live = assembleJourney(outline, sources, [{ ...assessment, transition: { ...transition, ...endpoints } }]);
+    assert.equal(live.cards.length, 1);
+    assert.equal(live.cards[0].transition, undefined);
+    assert.equal(live.cards[0].outcome, null);
+    assert.deepEqual(live.map.transitions, []);
+  }
+  const prepared = assembleJourney(outline, sources, [{ ...assessment, transition }], {}, [], undefined, { prepared: true });
+  assert.deepEqual(prepared.cards[0].transition, { ...transition, evidence: text, from_evidence: null, to_evidence: null });
+});
+
+test("刷新快照的新候选拒绝单段改道，离线重排仍认旧单段", async () => {
+  const preset = presets.find(({ id }) => id === "city");
+  const payload = JSON.parse(await readFile(new URL("../cache/crossroads/city.json", import.meta.url), "utf8"));
+  const tags = preset.questions.flatMap(({ options }) => options.map(({ tag }) => tag).filter(Boolean));
+  const assessment = payload.assessments.find(({ key }) => key === "article:1932025539234861369");
+  const evidence = "我是2024年四月份从上海辞职回老家铁岭，之后发生一连串的连锁反应。";
+  const legacy = { from: "a", to: "b", summary: "从上海辞职回老家铁岭", evidence };
+  assessment.transition = legacy;
+  const latest = enrichSnapshot(preset, payload, tags).assessments.find(({ key }) => key === assessment.key);
+  const local = enrichSnapshot(preset, payload, tags, { local: true }).assessments.find(({ key }) => key === assessment.key);
+  assert.equal(latest.transition, null);
+  assert.deepEqual(local.transition, { ...legacy, from_evidence: null, to_evidence: null });
+});
+
+test("离线重排在西柚的一个端点原句缺失时保留旧单段", async () => {
+  const preset = presets.find(({ id }) => id === "city");
+  const payload = JSON.parse(await readFile(new URL("../cache/crossroads/city.json", import.meta.url), "utf8"));
+  const tags = preset.questions.flatMap(({ options }) => options.map(({ tag }) => tag).filter(Boolean));
+  const assessment = payload.assessments.find(({ key }) => key === "article:1926207513411424927");
+  const { from_evidence, to_evidence, ...legacy } = assessment.transition;
+  assessment.transition = legacy;
+  const refresh = () => enrichSnapshot(preset, payload, tags, { local: true })
+    .assessments.find(({ key }) => key === assessment.key).transition;
+  assert.deepEqual(refresh(), { ...legacy, from_evidence, to_evidence });
+
+  const source = payload.sources.find(({ AuthorName }) => AuthorName === "西柚");
+  source.ContentText = source.ContentText.replace("我分别在成都和深圳上过班，但都是从事的是跨境电商",
+    "我之前在上海工作，后来换了一家企业");
+  assert.deepEqual(refresh(), { ...legacy, from_evidence: null, to_evidence: null });
+});
+
+test("离线重排在西柚只有终点原句缺失时保留旧单段", async () => {
+  const preset = presets.find(({ id }) => id === "city");
+  const payload = JSON.parse(await readFile(new URL("../cache/crossroads/city.json", import.meta.url), "utf8"));
+  const tags = preset.questions.flatMap(({ options }) => options.map(({ tag }) => tag).filter(Boolean));
+  const assessment = payload.assessments.find(({ key }) => key === "article:1926207513411424927");
+  const { from_evidence: _from, to_evidence: _to, ...legacy } = assessment.transition;
+  assessment.transition = legacy;
+  const source = payload.sources.find(({ AuthorName }) => AuthorName === "西柚");
+  const oldTo = "如今，我已回到我的家乡三年，今年刚结婚，工作在乡镇体制内";
+  const newTo = "现在我回老家生活三年了，今年刚结婚，平时在县城单位上班";
+  assert.ok(source.ContentText.includes(oldTo) && assessment.quote.includes(oldTo));
+  source.ContentText = source.ContentText.replace(oldTo, newTo);
+  assessment.quote = assessment.quote.replace(oldTo, newTo);
+  const checked = enrichSnapshot(preset, payload, tags, { local: true })
+    .assessments.find(({ key }) => key === assessment.key);
+  assert.equal(checked.quote, assessment.quote);
+  assert.deepEqual(checked.transition, { ...legacy, from_evidence: null, to_evidence: null });
+});
+
+test("离线重排找到西柚的双端却跳过否定词时丢掉改道", async () => {
+  const preset = presets.find(({ id }) => id === "city");
+  const payload = JSON.parse(await readFile(new URL("../cache/crossroads/city.json", import.meta.url), "utf8"));
+  const tags = preset.questions.flatMap(({ options }) => options.map(({ tag }) => tag).filter(Boolean));
+  const assessment = payload.assessments.find(({ key }) => key === "article:1926207513411424927");
+  delete assessment.transition.from_evidence;
+  delete assessment.transition.to_evidence;
+  const source = payload.sources.find(({ AuthorName }) => AuthorName === "西柚");
+  source.ContentText = source.ContentText.replace("我分别在成都和深圳上过班，但都是从事的是跨境电商",
+    "我从没说过---我分别在成都和深圳上过班，但都是从事的是跨境电商");
+  const checked = enrichSnapshot(preset, payload, tags, { local: true }).assessments.find(({ key }) => key === assessment.key);
+  assert.equal(checked.quote, assessment.quote);
+  assert.equal(checked.transition, null);
+});
+
+test("西柚的平均月薪可作改道原话，统计式概述与第三人称证据仍拒收", async () => {
+  const outline = presets.find(({ id }) => id === "city");
+  const payload = JSON.parse(await readFile(new URL("../cache/crossroads/city.json", import.meta.url), "utf8"));
+  const key = "article:1926207513411424927";
+  const assessment = payload.assessments.find((item) => item.key === key);
+  const sources = normalizeSources(payload.sources);
+  const source = sources.find((item) => item.key === key);
+  const transition = {
+    from: "a", to: "b", summary: "在深圳做跨境电商后回老家小县城进入乡镇体制内",
+    evidence: "今年我29岁。三年前，我从深圳回到了老家小县城。",
+    from_evidence: "我分别在成都和深圳上过班，但都是从事的是跨境电商",
+    to_evidence: "如今，我已回到我的家乡三年，今年刚结婚，工作在乡镇体制内"
+  };
+  const expected = {
+    ...transition,
+    from_evidence: "2019年毕业后，我分别在成都和深圳上过班，但都是从事的是跨境电商，亚马逊运营的工作，薪资水平算是中等吧，22年在深圳上班平均月薪1w左右。",
+    to_evidence: "如今，我已回到我的家乡三年，今年刚结婚，工作在乡镇体制内，每天半小时通勤往返，过着稳定且踏实的生活。"
+  };
+  const assemble = (change, excerpt = source.excerpt) =>
+    assembleJourney(outline, [{ ...source, excerpt }], [{ ...assessment, transition: { ...transition, ...change } }]).cards[0];
+  assert.deepEqual(assemble().transition, expected);
+  assert.deepEqual(assessment.transition, expected);
+  assert.equal(assemble({ summary: "多数人会从深圳搬回老家" }).transition, undefined);
+  const secondhand = "他毕业后在上海做了六年研究工作，后来成了公司的高级工程师。";
+  for (const field of ["evidence", "from_evidence", "to_evidence"]) {
+    assert.equal(assemble({ [field]: secondhand }, source.excerpt + secondhand).transition, undefined, field);
+  }
+});
+
+test("旅程装配后改道原话中的多重实体保持摘要一次解码的字面值", () => {
+  const from = "我在上海做了四年软件开发，整理档案时看到&amp;amp;amp;的旧写法。";
+  const to = "后来我辞职回了老家，在中学教了两年计算机课，晚上还常去社区给孩子们辅导。";
+  const sources = normalizeSources([{ Url: "https://www.zhihu.com/answer/9022", ContentText: from + to }]);
+  const outline = { title: "留在上海还是回县城？", paths: { a: { name: "留在上海" }, b: { name: "回县城" } } };
+  const transition = { from: "a", to: "b", summary: "从上海返回县城任教",
+    from_evidence: "在上海做了四年软件开发，整理档案时看到&amp;amp;的旧写法", to_evidence: to };
+  const assessments = [{ key: "answer:9022", is_first_person: true, path: "b", stage: 1, quote: to, transition }];
+  const { cards, map } = assembleJourney(outline, sources, assessments);
+  const expected = "我在上海做了四年软件开发，整理档案时看到&amp;amp;的旧写法。";
+  assert.equal(cards[0].transition?.from_evidence, expected);
+  assert.equal(map.transitions[0]?.from_evidence, expected);
+});
+
 test("【新功能 B】横穿小径 transition 铁律核对：逐字 evidence>=12、防脑补/统计词、去重上限 4 且双路均衡", async () => {
   const outline = { title: "读博，还是去工作？", paths: { a: { name: "读博" }, b: { name: "去工作" } } };
   const makeSrc = (id, text, votes = 50) => ({
@@ -2098,7 +2325,7 @@ test("【新功能 B】横穿小径 transition 铁律核对：逐字 evidence>=1
     }
   ];
 
-  const assembled = assembleJourney(outline, sources, assessments);
+  const assembled = assembleJourney(outline, sources, assessments, {}, [], undefined, { prepared: true });
   assert.equal(assembled.cards.length, 7);
   // 合法卡片挂上 card.transition，非法卡片绝不挂 transition 字段
   assert.equal(assembled.cards.find((c) => c.id === "answer-9101").transition.from, "a");
@@ -2111,7 +2338,10 @@ test("【新功能 B】横穿小径 transition 铁律核对：逐字 evidence>=1
   assert.ok(assembled.map.transitions.some((t) => t.card === "answer-9101" && t.from === "a" && t.to === "b"));
   assert.ok(assembled.map.transitions.some((t) => t.card === "answer-9105" && t.from === "b" && t.to === "a"));
   const sample = assembled.map.transitions.find((t) => t.card === "answer-9105");
-  assert.deepEqual(Object.keys(sample).sort(), ["author", "card", "evidence", "from", "summary", "to", "url", "year"]);
+  assert.deepEqual(Object.keys(sample).sort(), ["author", "card", "evidence", "from", "from_evidence", "summary", "to", "to_evidence", "url", "year"]);
+  assert.equal(sample.evidence, qSwitchBA1);
+  assert.equal(sample.from_evidence, null);
+  assert.equal(sample.to_evidence, null);
   assert.equal(sample.author, "讲述者9105");
   assert.equal(sample.year, 2024);
   assert.equal(sample.url, "https://www.zhihu.com/answer/9105");
@@ -2123,6 +2353,8 @@ test("【新功能 B】横穿小径 transition 铁律核对：逐字 evidence>=1
   assert.deepEqual(noSwitch.map.transitions, []);
 
   // buildJourney 二轮复核透传 proposed_transition，并支持复核确认与驳回（transition: null）
+  const dualAB = { ...assessments[0].transition, from_evidence: "我开始读博一个学期", to_evidence: "办理了退学手续去企业做研发" };
+  const dualBA = { ...assessments[4].transition, from_evidence: "我硕士毕业直接工作了两年", to_evidence: "辞职回来读博，现在博二" };
   let verifySeen = null;
   const zhihu = {
     search: async () => [makeSrc(9101, qSwitchAB1, 300), makeSrc(9105, qSwitchBA1, 200)],
@@ -2136,11 +2368,11 @@ test("【新功能 B】横穿小径 transition 铁律核对：逐字 evidence>=1
           items: [
             {
               key: "answer:9101", is_first_person: true, path: "b", stage: 1, quote: qSwitchAB1,
-              transition: { from: "a", to: "b", summary: "读博一学期后退学去企业做研发", evidence: "纠结了半年之后办理了退学手续去企业做研发" }
+              transition: dualAB
             },
             {
               key: "answer:9105", is_first_person: true, path: "a", stage: 1, quote: qSwitchBA1,
-              transition: { from: "b", to: "a", summary: "工作两年后辞职读博", evidence: "攒够积蓄后辞职回来读博，现在博二" }
+              transition: dualBA
             }
           ]
         };
@@ -2152,7 +2384,7 @@ test("【新功能 B】横穿小径 transition 铁律核对：逐字 evidence>=1
             {
               id: "answer-9101", path: "b", stage: 1,
               path_evidence: "办理了退学手续去企业做研发", stage_evidence: "纠结了半年",
-              transition: { from: "a", to: "b", summary: "读博一学期后退学去企业做研发", evidence: "纠结了半年之后办理了退学手续去企业做研发" }
+              transition: dualAB
             },
             {
               id: "answer-9105", path: "a", stage: 1,

@@ -5,7 +5,10 @@ import { stageNames, undatedStageName } from "./presets.js";
 import { rankSources } from "./ranker.js";
 import { boundaries, enforceRisk, screenRisk } from "./risk.js";
 import { buildTree, groupByStage } from "./tree.js";
-import { expandToSentence, plainExcerpt, sentenceCount, verifiedQuote, zhihuUrl } from "./verify.js";
+import {
+  cutsNegationAtWhitespace, endsAtSentenceSeparator, expandToSentence, hasSkippedNegation, plainExcerpt, QUOTE_SEPARATOR, quoteContextRange,
+  sentenceCount, verifiedQuote, zhihuUrl
+} from "./verify.js";
 import { normalizeSources } from "./zhihu.js";
 
 const UNDATED_STAGE = 4;
@@ -81,15 +84,15 @@ const statistical =
 const FORBIDDEN_COPY_RE = /答主|KOL|决策点|时间线|对比|报告|总结|已验证|可信/u;
 
 const KEYBOARD_SMASH_RE = /(?:asdf|sdfg|dfgh|fghj|ghjk|hjkl|qwer|zxcv|xcvb|cvbn|vbnm|abcd|efgh|ijkl|mnop|qrst|uvwx)/;
-const REGRET_TERM_RE = /后悔|遗憾|懊悔|悔恨|追悔|悔不当初|悔死|很悔|太悔|真悔|挺悔|悔了/gu;
+const REGRET_TERM_RE = /后悔|遗憾|懊悔|悔恨|追悔|悔不当初|悔死|很悔|太悔|真悔|挺悔|悔了|肠子都悔青/gu;
 const REGRET_STRONG_PHRASE_RE =
-  /(?:再来一次|再选一次|重来(?:一次)?|再给我一次机会).{0,6}(?:肯定|绝对|一定|真的?)?(?:(?:绝不|决不|不会|不再)(?!后悔|遗憾|会后悔|留遗憾)|不(?!(?:会)?(?:后悔|遗憾|留遗憾))(?:选|去|读|考|干|走|留|回|做|来|辞|进))|肠子都悔青/u;
+  /(?:再来一次|再选一次|重来(?:一次)?|再给我一次机会).{0,6}(?:肯定|绝对|一定|真的?)?(?:(?:绝不|决不|不会|不再)(?!后悔|遗憾|会后悔|留遗憾)|不(?!(?:会)?(?:后悔|遗憾|留遗憾))(?:选|去|读|考|干|走|留|回|做|来|辞|进))/u;
 const REGRET_REVERSED_RE =
   /(?:当时|当初|那时候|一开始|起初|头(?:一|两)?年|曾经).{0,6}后悔.{0,24}(?:现在|如今|后来|现在看|回头看|今天).{0,8}(?:不|没|并不|早就不|完全不|一点也不|绝不|毫不)后悔/gu;
 const REGRET_HYPOTHETICAL_CLAUSE_RE =
   /(?:怕|害怕|生怕|担心|免得|以免|省得).{0,6}(?:后悔|遗憾)|(?:如果当初|要是当初|当初|当时).{0,8}(?:觉得|以为|认为|怕|担心)?.{0,6}(?:不|没).{0,14}(?:会|就|可能)?(?:后悔|遗憾)|(?:觉得|以为)不.{0,12}(?:会|就)(?:后悔|遗憾)/u;
 const REGRET_NEGATION_PREFIX_RE =
-  /(?:不曾|未曾|并未|从未|从不|绝不|决不|毫不|毫无|谈不上|算不上|说不上|不至于|不会|不必|不用|未必|不一定|不留|没什么|没有什么|没有|没|不|无|未|是否|会不会|有没有|怕|担心|免得|以免|省得)(?:太|很|多|怎么|那么|这么|什么|啥|多少|一点|一丝|半点|丝毫|任何|特别|非常|觉得|感到|感觉|认为|会|能|可能|应该|要|想|值得|好|留|留下|有|是|算|过于|的){0,3}$/u;
+  /(?:从不|毫不|毫无|谈不上|算不上|说不上|不至于|不必|不用|未必|不一定|不留|没什么|没|不|无|未|是否|怕|担心|免得|以免|省得)(?:太|很|多|怎么|那么|这么|什么|啥|多少|一点|一丝|半点|丝毫|任何|特别|非常|觉得|感到|感觉|认为|会|能|可能|应该|要|想|值得|好|留|留下|有|是|算|过于|的){0,3}$/u;
 const REGRET_QUESTION_AFTER_RE = /^(?:吗|么|呢|没|不后悔|\?|？)/u;
 
 const SEARCH_CONCURRENCY = 3;
@@ -160,14 +163,16 @@ export function validateSituation(situation) {
 export function hasAffirmativeRegret(text) {
   if (typeof text !== "string" || !text) return false;
   const effectiveText = text.replace(REGRET_REVERSED_RE, " ");
-  for (const clause of effectiveText.split(/[，,。！？!?;；\n]+/u)) {
+  for (const { 0: clause, index } of effectiveText.matchAll(/[^，,。！？!?;；\n]+/gu)) {
     if (!clause.trim()) continue;
     if (REGRET_STRONG_PHRASE_RE.test(clause)) return true;
     if (REGRET_HYPOTHETICAL_CLAUSE_RE.test(clause)) continue;
     for (const match of clause.matchAll(REGRET_TERM_RE)) {
       const before = clause.slice(Math.max(0, match.index - 12), match.index);
       const after = clause.slice(match.index + match[0].length);
-      if (REGRET_NEGATION_PREFIX_RE.test(before)) continue;
+      const start = index + match.index;
+      if (REGRET_NEGATION_PREFIX_RE.test(before) || hasSkippedNegation(effectiveText, start) ||
+          cutsNegationAtWhitespace(effectiveText, start)) continue;
       if (REGRET_QUESTION_AFTER_RE.test(after)) continue;
       return true;
     }
@@ -211,12 +216,12 @@ export function isIntroTeaserQuote(quote) {
   return INTRO_TEASER_TAIL_RE.test(quote.trim());
 }
 
-export function isCleanSentenceBoundary(quote) {
+export function isCleanSentenceBoundary(quote, excerpt, end) {
   if (typeof quote !== "string") return false;
   const trimmed = quote.trim();
   if (!trimmed) return false;
   if (UNCLEAN_QUOTE_HEAD_RE.test(trimmed)) return false;
-  return CLEAN_QUOTE_END_RE.test(trimmed);
+  return CLEAN_QUOTE_END_RE.test(trimmed) || (excerpt !== undefined && endsAtSentenceSeparator(excerpt, end));
 }
 
 function isWrappedByPair(text, open, close) {
@@ -670,7 +675,7 @@ export async function understand(situation, llm, signal) {
     "3) 优先围绕真正拉开过来人经历差异的维度发问：如经济独立与家庭收入压力、是否跨专业或转方向、手头已有机会或保底去向的满意度、更看重短期回报还是长期平台与城市节奏、备考或试错成本承受度、对导师或目标岗位的了解程度；" +
     '4) 共 2 到 3 道题，每题 3 到 4 个选项；选项必须互斥、具体、接地气、正面直接回答题干，绝不出现「看能不能考上」「看情况」这类答非所问的选项；中性兜底最多留 1 个（如「说不清」「还没想好」且 tag 必须为 null）。示例问题 {"ask":"家里或自己现在急着挣钱吗？","options":[' +
     '{"label":"希望尽快经济独立","tag":"经济压力"},{"label":"能支撑两三年过渡","tag":"有缓冲期"},{"label":"说不清","tag":null}]}。' +
-    "tag 用于相似度排序和地图上的关注点开关（2 到 8 字），中性回答用 null。" +
+    "tag 用于相似度排序和地图上的关注点开关（2 到 8 字），中性回答用 null。跨题尽量给出 3 个不同的具体标签，但不要为了凑数硬编标签或改题。" +
     "queries 每条路输出 3 条刻意覆盖不同时间阶段、简短接地气的知乎搜索词（每条 2 到 4 个词空格分隔，8 到 24 字，不写长句不加括号；路名抽象时落到具体常见行业/去向词）：" +
     "第 1 条偏做决定与前期（第 0 到 2 年或短周期初期）：结合该路自然搭配前期词（如 刚选择/刚决定/第一年/头两年/刚入职/备考/研一研二/裸辞休息/半年后 + 真实经历/亲身经历）；" +
     "第 2 条偏中后期（第 3 到 5 年以后，短周期如 gap 或情感话题用半年后/一年后/回来找工作）：结合该路搭配中后期词（如 毕业后/工作几年/几年后/后来怎么样/现状）；" +
@@ -761,21 +766,18 @@ function mapEntry(entry, cardsById, path) {
   return { text: value, from: from.slice(0, 4) };
 }
 
-function verifyTransition(rawTransition, source, outline) {
+export function verifyTransition(rawTransition, source, outline, { prepared = false } = {}) {
   if (!rawTransition || typeof rawTransition !== "object") return null;
+  if (!prepared && (!rawTransition.from_evidence || !rawTransition.to_evidence)) return null;
   const from = resolvePathKey(rawTransition.from, outline);
   const to = resolvePathKey(rawTransition.to, outline);
   const summary = plainExcerpt(rawTransition.summary).slice(0, 60);
   if (Array.from(summary).length < 4 || statistical.test(summary) || FORBIDDEN_COPY_RE.test(summary)) return null;
-  const evidence = matchVerifiedQuote(source.excerpt, rawTransition.evidence, MIN_TRANSITION_EVIDENCE_LENGTH);
-  const transition = verifyDualTransition({ ...rawTransition, from, to, summary, evidence }, source.excerpt, outline);
+  const transition = verifyDualTransition({ ...rawTransition, from, to, summary }, source.excerpt, outline,
+    { minimumEvidence: MIN_TRANSITION_EVIDENCE_LENGTH, excerptIsPlain: true });
   if (!transition) return null;
-  const unsafeEvidence = (text) => statistical.test(text) || isThirdPartyNarration(text);
-  if (unsafeEvidence(transition.evidence)) return null;
-  if (rawTransition.from_evidence == null && rawTransition.to_evidence == null) return { from, to, summary, evidence };
-  for (const key of ["from_evidence", "to_evidence"]) {
-    if (unsafeEvidence(transition[key]) || quoteCharacters(transition[key]) !== quoteCharacters(rawTransition[key])) return null;
-  }
+  if ([transition.evidence, transition.from_evidence, transition.to_evidence]
+    .some((text) => text && isThirdPartyNarration(text))) return null;
   return transition;
 }
 
@@ -855,7 +857,25 @@ function alignCardQuote(excerpt, quote, strictQuality, limits) {
 
   const expanded = alignQuote(excerpt, quote, limits);
   // 恢复标点和引号，同时保留原有的改字、拼接和半句拦截。
-  return expanded && quoteCharacters(expanded.text) === quoteCharacters(candidate) ? expanded : aligned;
+  return expanded?.score === 1 && quoteCharacters(expanded.text) === quoteCharacters(candidate) ? expanded : aligned;
+}
+
+export function cardQuoteContext(excerpt, aligned) {
+  const { text, span, contextBefore, contextAfter } = aligned;
+  if (!QUOTE_SEPARATOR.test(excerpt)) return { contextBefore, contextAfter };
+
+  // 限定在完整分隔线之间，再交给对齐器截取相邻上下文。
+  const range = quoteContextRange(excerpt, span);
+  const section = excerpt.slice(range.start, range.end);
+  const sectionStart = range.end - section.trimStart().length;
+  const local = alignQuote(section, text, { expandSentence: false });
+  if (local?.text !== text || sectionStart + local.span.start !== span.start) {
+    return { contextBefore: "", contextAfter: "" };
+  }
+  return {
+    contextBefore: range.before ? local.contextBefore : "",
+    contextAfter: range.after ? local.contextAfter : ""
+  };
 }
 
 function journeyConcerns(outline, tags) {
@@ -930,21 +950,22 @@ function collectVerifiedCards(
       funnel.dropped_no_story++;
       continue;
     }
+    const excerpt = plainExcerpt(source.excerpt);
     let aligned = alignCardQuote(source.excerpt, assessment.quote, strictQuality, quoteLimits);
-    if (!aligned || (strictQuality && !isCleanSentenceBoundary(aligned.text))) {
+    const whole = aligned && expandToSentence(excerpt, aligned.text, aligned.span.start);
+    if (!whole || (strictQuality && !isCleanSentenceBoundary(aligned.text, excerpt, whole.end))) {
       funnel.dropped_mismatch++;
       continue;
     }
-    const whole = expandToSentence(plainExcerpt(source.excerpt), aligned.text, aligned.span.start);
-    if (whole?.quote !== aligned.text) {
-      aligned = whole && alignQuote(source.excerpt, whole.quote, { ...quoteLimits, expandSentence: false });
-      if (!aligned || aligned.text !== whole.quote || aligned.span.start !== whole.start ||
-          (strictQuality && !isCleanSentenceBoundary(aligned.text))) {
+    if (whole.quote !== aligned.text) {
+      aligned = alignQuote(source.excerpt, whole.quote, { ...quoteLimits, expandSentence: false });
+      if (aligned?.score !== 1 || aligned.text !== whole.quote || aligned.span.start !== whole.start ||
+          (strictQuality && !isCleanSentenceBoundary(aligned.text, excerpt, aligned.span.end))) {
         funnel.dropped_mismatch++;
         continue;
       }
     }
-    const { text, span, contextBefore, contextAfter } = aligned;
+    const { text, span } = aligned;
     if (
       isThirdPartyNarration(text) ||
       isCommercialOrAdSource(source, text) ||
@@ -956,9 +977,11 @@ function collectVerifiedCards(
     }
     const role = sanitizeBadge(source.badge) || sanitizeRoleFromText(source.excerpt, assessment.role_from_text);
     const clippedTags = unique(list(assessment.tags).filter((tag) => tags.includes(tag)));
-    const transition = verifyTransition(assessment.transition, source, outline);
+    const transition = verifyTransition(assessment.transition, source, outline, { prepared });
     verifiedCards.push({
-      id: source.key.replace(":", "-"), path, stage, text, span, contextBefore, contextAfter, role, author: source.author,
+      id: source.key.replace(":", "-"), path, stage, text, span,
+      ...cardQuoteContext(excerpt, aligned),
+      role, author: source.author,
       votes: source.votes, year: source.year, url: source.url, tags: clippedTags,
       ...cardTreeFields(source.excerpt, assessment, aligned, concernDefs),
       conditions: assessment.conditions,
@@ -1037,7 +1060,7 @@ export function assembleJourney(
   });
   const sourcesById = indexSourcesByCardId(sources);
   const { graph, cards: enriched } = buildGraph({ outline, cards, rawGraph: synthesis.graph ?? null, sourcesById, tags });
-  map.transitions = buildMapTransitions(cards);
+  map.transitions = buildMapTransitions(enriched);
   return {
     title: outline.title, paths: outline.paths, funnel, coverage, stages,
     cards: omitEmptyTransitions(enriched), graph, gaps, map, generated_at: generatedAt,
@@ -1576,16 +1599,8 @@ async function verifyExperiencePlacement(outline, sources, assessments, cards, l
       const hasStageEvidence = Boolean(matchVerifiedQuote(source.excerpt, accepted.stage_evidence, 3));
       finalStage = hasStageEvidence ? rawStage : UNDATED_STAGE;
     }
-    let transition = candidate.transition;
-    if (Object.hasOwn(accepted, "transition")) {
-      const raw = accepted.transition;
-      transition = verifyTransition(raw, source, outline);
-      const proposed = candidate.transition;
-      if (transition && raw.from_evidence == null && raw.to_evidence == null &&
-          transition.from === proposed?.from && transition.to === proposed.to) {
-        transition = { ...proposed, summary: transition.summary, evidence: transition.evidence };
-      }
-    }
+    const transition = Object.hasOwn(accepted, "transition")
+      ? verifyTransition(accepted.transition, source, outline) : candidate.transition;
     return { ...item, path: accepted.path, stage: finalStage, transition };
   });
 }

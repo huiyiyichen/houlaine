@@ -4,21 +4,23 @@ import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { alignQuote } from "../server/aligner.js";
-import { buildGraph, verifyDualTransition } from "../server/graph.js";
+import { buildGraph } from "../server/graph.js";
 import {
   assembleJourney,
+  cardQuoteContext,
   cleanModelQuote,
   hasAffirmativeRegret,
   isCleanSentenceBoundary,
   isCommercialOrAdSource,
   isIntroTeaserQuote,
   isReaderLetterOrSubmission,
-  sanitizeBadge
+  sanitizeBadge,
+  verifyTransition
 } from "../server/journey.js";
 import { createLlm } from "../server/llm.js";
 import { presets, stageNames } from "../server/presets.js";
 import { rankSources } from "../server/ranker.js";
-import { contentKey, plainExcerpt, verifiedQuote, zhihuUrl } from "../server/verify.js";
+import { contentKey, expandToSentence, plainExcerpt, verifiedQuote, zhihuUrl } from "../server/verify.js";
 import { createZhihu, normalizeSources } from "../server/zhihu.js";
 
 const projectRoot = fileURLToPath(new URL("..", import.meta.url));
@@ -240,29 +242,27 @@ export function sanitizeRawSource(item, { keepComments = false } = {}) {
 
 export function alignPresetQuote(contentText, candidate, recover = true) {
   const limits = { minimum: MIN_PRESET_QUOTE_LEN, maxLength: MAX_PRESET_QUOTE_LEN, expandSentence: false };
-  const cleaned = cleanModelQuote(plainExcerpt(candidate));
-  const aligned = alignQuote(contentText, candidate, limits);
-  if (!aligned || verifiedQuote(contentText, aligned.text, MIN_PRESET_QUOTE_LEN) !== aligned.text) return null;
-  if (aligned.method === "exact") return aligned;
-  if (!recover) return null;
-
-  // Approximate alignment locates the candidate. Admission allows punctuation and
-  // up to two omissions, so it cannot silently repair a changed claim or a stitch.
-  const characters = (text) => Array.from(text.replace(/[\p{P}\s]/gu, ""));
-  const draft = characters(cleaned);
-  const physical = characters(aligned.text);
-  const omissions = physical.length - draft.length;
-  if (omissions < 0 || omissions > 2) return null;
-  let index = 0;
-  for (const char of physical) if (char === draft[index]) index++;
-  if (index !== draft.length) return null;
+  let aligned = alignQuote(contentText, candidate, limits);
+  if (aligned?.score !== 1 || verifiedQuote(contentText, aligned.text, MIN_PRESET_QUOTE_LEN) !== aligned.text) return null;
+  if (!recover && aligned.method !== "exact") return null;
 
   // Fuzzy anchors ignore punctuation. Restore the adjacent terminator without
   // carrying an unrelated lead-in into a quote that starts mid-sentence.
   const excerpt = plainExcerpt(contentText);
-  const { start, end } = aligned.span;
-  const ending = /^[。！？.!?]+[”’」』）】》"']*/u.exec(excerpt.slice(end));
-  return ending ? alignQuote(contentText, excerpt.slice(start, end + ending[0].length), limits) ?? aligned : aligned;
+  if (aligned.method !== "exact") {
+    const { start, end } = aligned.span;
+    const ending = /^[。！？.!?]+[”’」』）】》"']*/u.exec(excerpt.slice(end));
+    if (ending) aligned = alignQuote(contentText, excerpt.slice(start, end + ending[0].length), limits) ?? aligned;
+  }
+  if (recover) {
+    const whole = expandToSentence(excerpt, aligned.text, aligned.span.start);
+    if (!whole) return null;
+    if (whole.quote !== aligned.text) {
+      aligned = alignQuote(contentText, whole.quote, limits);
+      if (aligned?.score !== 1 || aligned.text !== whole.quote || aligned.span.start !== whole.start) return null;
+    }
+  }
+  return { ...aligned, ...cardQuoteContext(excerpt, aligned) };
 }
 
 function presetTags(preset) {
@@ -543,7 +543,7 @@ function filterAndGroundCandidates(preset, rawByKey, extracted, verifiedMap, all
     const recovered = preferred ?? alignPresetQuote(raw.ContentText, item.quote, true);
     const quote = recovered?.text;
     if (!quote || isThirdPartyNarration(quote)) continue;
-    if (isIntroTeaserQuote(quote) || !isCleanSentenceBoundary(quote)) continue;
+    if (isIntroTeaserQuote(quote) || !isCleanSentenceBoundary(quote, excerpt, recovered.span.end)) continue;
     if (hasStageQuoteConflict(quote, review.stage)) continue;
 
     // Guarantee 100% round-trip compatibility with both normalizeSources/assembleJourney(strictQuality) and self-check.js.
@@ -587,7 +587,7 @@ function filterAndGroundCandidates(preset, rawByKey, extracted, verifiedMap, all
       quote,
       tags,
       ...(roleFromText ? { role_from_text: roleFromText } : {}),
-      ...(rawTransition?.from_evidence && rawTransition.to_evidence ? { transition: rawTransition } : {})
+      ...(rawTransition ? { transition: rawTransition } : {})
     };
     const probe = assembleJourney(
       preset,
@@ -963,7 +963,7 @@ function funnelCounts(scope, searchKeys, rounds, verified, kept) {
   };
 }
 
-function enrichSnapshot(preset, payload, allowedTags, { local = false } = {}) {
+export function enrichSnapshot(preset, payload, allowedTags, { local = false } = {}) {
   const sources = normalizeSources(payload.sources);
   const sourcesById = new Map(sources.map((source) => [source.key.replace(":", "-"), source]));
   const cards = payload.assessments.map((assessment) => {
@@ -974,15 +974,12 @@ function enrichSnapshot(preset, payload, allowedTags, { local = false } = {}) {
     if (!aligned || aligned.text !== quote) throw new Error(`${preset.id}/${key} 原话未通过逐字核对`);
 
     const previous = assessment.transition;
-    const endpoints = local && previous && LOCAL_TRANSITION_ENDPOINTS[key];
-    const transitionInput = endpoints
+    const endpoints = local && previous && previous.from_evidence == null && previous.to_evidence == null
+      && LOCAL_TRANSITION_ENDPOINTS[key];
+    const transitionInput = endpoints && endpoints.every((quote) => source.excerpt.includes(quote))
       ? { ...previous, from_evidence: endpoints[0], to_evidence: endpoints[1] } : previous;
-    const transition = verifyDualTransition(transitionInput, source.excerpt, preset);
-    if (previous && (!transition || transition.to !== path ||
-        ["from_evidence", "to_evidence"].some((field) =>
-          verifiedQuote(source.excerpt, transition[field], 4) !== transition[field] ||
-          (endpoints && transition[field] !== transitionInput[field])
-        ))) throw new Error(`${preset.id}/${key} 改道双端未通过原文核对`);
+    const transition = verifyTransition(transitionInput, source, preset, { prepared: local });
+    if (transition && transition.to !== path) throw new Error(`${preset.id}/${key} 改道终点与路线不一致`);
 
     return {
       id, path, stage, text: quote, transition,
@@ -1004,7 +1001,9 @@ function enrichSnapshot(preset, payload, allowedTags, { local = false } = {}) {
   if (checked.funnel.dropped_mismatch || checked.cards.length !== cards.length ||
       ["a", "b"].some((path) => checked.coverage[path] < 2) || enriched.some((card) =>
     checkedById.get(card.id)?.text !== card.text ||
-    (card.transition && !checkedById.get(card.id)?.transition?.to_evidence)
+    (card.transition && ["evidence", "from_evidence", "to_evidence"].some((field) =>
+      checkedById.get(card.id)?.transition?.[field] !== card.transition[field]
+    ))
   )) throw new Error(`${preset.id} 快照渲染前的卡片核对失败`);
   const layers = new Set(graph.edges.map(({ layer }) => layer));
   const outcomeEdges = graph.edges.filter(({ layer }) => layer === "card_to_outcome");

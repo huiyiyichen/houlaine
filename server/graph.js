@@ -1,7 +1,7 @@
 import { alignEvidence } from "./aligner.js";
-import { hasAffirmativeRegret } from "./journey.js";
+import { cleanModelQuote, hasAffirmativeRegret } from "./journey.js";
 import { stageNames, undatedStageName } from "./presets.js";
-import { plainExcerpt } from "./verify.js";
+import { cutsNegationAtWhitespace, expandToSentence, hasSkippedNegation, plainExcerpt, QUOTE_SEPARATOR } from "./verify.js";
 
 export const OUTCOMES = [
   { id: "steady", label: "走顺/留下来" },
@@ -11,6 +11,20 @@ export const OUTCOMES = [
 ];
 
 const PATHS = ["a", "b"];
+const MAX_TRANSITION_QUOTE_LENGTH = 240;
+const NEGATED_TRANSITION = Symbol();
+const SENTENCE_PUNCTUATION = /[。！？!?…；;~～]/u;
+const CLAUSE_PUNCTUATION = /[。！？!?…；;~～，,：:]/u;
+const WHITESPACE = /\s/u;
+const WORD_CHAR = /[\p{L}\p{N}]/u;
+const LATIN_OR_NUMBER = /[\p{Script=Latin}\p{N}]/u;
+const NEGATION = /[不没未别无非勿莫]/u;
+const IGNORED_CHAR = /[\p{P}\s~～]/u;
+const QUESTION_MARK = /[?？]/u;
+const QUOTE_OR_BRACKET = /[\p{Ps}\p{Pe}\p{Pi}\p{Pf}"'＂＇]/u;
+const STOP_PUNCTUATION = /[\p{P}~～]/u;
+const SEPARATOR_PREFIX = /^([-=_*·—－])\1{2,}/u;
+const MODAL_PARTICLE_PREFIX = /^(?:了\s*)?[吗呢吧么嘛]/u;
 const STRUGGLE = /高压|挣扎|崩溃|焦虑|延毕|迷茫|两难|煎熬|拉扯|难熬|顶不住|压力(?:很大|太大)|失眠|折磨/u;
 const TOPICS = [
   ["advisor", "导师与团队关系", ["导师", "初步了解导师", "熟悉课题组"], /导师|博导|课题组|组会|老板|师门/u],
@@ -31,8 +45,14 @@ const list = (value) => Array.isArray(value) ? value : [];
 const round = (number) => Math.round(number * 1000) / 1000;
 const clamp = (number) => Math.max(0, Math.min(1, number));
 const usable = (text) => typeof text === "string" && /[\p{L}\p{N}]/u.test(text);
-const align = (excerpt, evidence, minimum = 4) =>
-  usable(evidence) ? alignEvidence(excerpt, evidence, { minimum, maxLength: 280 })?.text : undefined;
+function align(excerpt, evidence, minimum = 4) {
+  if (!usable(evidence)) return undefined;
+  const result = alignEvidence(excerpt, evidence, { minimum, maxLength: 280 });
+  if (result?.score !== 1) return undefined;
+  const source = plainExcerpt(excerpt);
+  return cutsNegationAtWhitespace(source, result.span.start) || cutsNegationAtWhitespace(source, result.span.end)
+    ? undefined : result.text;
+}
 const physicalEvidence = (excerpt, evidence) =>
   usable(evidence) ? (excerpt ? align(excerpt, evidence) : evidence) : undefined;
 
@@ -43,36 +63,230 @@ function resolvePath(value, outline) {
   ));
 }
 
-function splitLegacyEvidence(evidence) {
-  const midpoint = evidence.length / 2;
-  const cuts = [...evidence.matchAll(/[，,。！？!?；;、]|\s+(?=然后|后来|随后|转而|改去)/gu)]
-    .map((match) => match.index + match[0].length)
-    .filter((cut) => usable(evidence.slice(0, cut)) && usable(evidence.slice(cut)) &&
-      evidence.slice(0, cut).trim().length >= 4 && evidence.slice(cut).trim().length >= 4)
-    .sort((a, b) => Math.abs(a - midpoint) - Math.abs(b - midpoint));
-  const cut = cuts.find((index) => /^(?:然后|后来|随后|转而|改去|辞职|奔赴|回到|再从)/u.test(evidence.slice(index).trim()))
-    ?? cuts.find((index) => /[。！？!?]/u.test(evidence[index - 1]) && Math.abs(index - midpoint) <= midpoint / 2)
-    ?? cuts[0];
-  // 一句紧凑的原话可以同时证明两端，保留完整改道叙述。
-  return cut === undefined ? [evidence, evidence] : [evidence.slice(0, cut).trim(), evidence.slice(cut).trim()];
+function separatorEndsAt(excerpt, index) {
+  return index >= 2 && QUOTE_SEPARATOR.test(excerpt.slice(index - 2, index + 1));
 }
 
-export function verifyDualTransition(rawTransition, rawExcerpt, outline) {
+function insideSeparator(excerpt, index) {
+  return separatorEndsAt(excerpt, index) || separatorEndsAt(excerpt, index + 1) || separatorEndsAt(excerpt, index + 2);
+}
+
+function separatorStartAt(excerpt, index) {
+  if (!insideSeparator(excerpt, index)) return -1;
+  while (index > 0 && excerpt[index - 1] === excerpt[index]) index--;
+  return index;
+}
+
+function skipWhitespaceLeft(excerpt, index) {
+  while (index > 0 && WHITESPACE.test(excerpt[index - 1])) index--;
+  return index;
+}
+
+function skipWhitespaceRight(excerpt, index) {
+  while (index < excerpt.length && WHITESPACE.test(excerpt[index])) index++;
+  return index;
+}
+
+function charBefore(excerpt, end) {
+  return [...excerpt.slice(Math.max(0, end - 2), end)].at(-1) ?? "";
+}
+
+function hasNegationBefore(excerpt, end) {
+  let words = 0;
+  let inClause = true;
+  while (end > 0 && (inClause || words < 3)) {
+    const char = charBefore(excerpt, end);
+    end -= char.length;
+    if (CLAUSE_PUNCTUATION.test(char)) inClause = false;
+    if (!WORD_CHAR.test(char)) continue;
+    if (NEGATION.test(char)) return true;
+    words++;
+  }
+  return false;
+}
+
+function separatorIsBoundary(excerpt, start) {
+  const left = skipWhitespaceLeft(excerpt, start);
+  return left === 0 || SENTENCE_PUNCTUATION.test(excerpt[left - 1]) || !hasNegationBefore(excerpt, left);
+}
+
+function whitespaceIsBoundary(excerpt, index) {
+  const left = skipWhitespaceLeft(excerpt, index);
+  const right = skipWhitespaceRight(excerpt, index);
+  const previous = charBefore(excerpt, left);
+  if (SENTENCE_PUNCTUATION.test(previous)) return true;
+  const before = separatorStartAt(excerpt, left - 1);
+  const after = separatorStartAt(excerpt, right);
+  if (before !== -1 || after !== -1) {
+    return (before !== -1 && separatorIsBoundary(excerpt, before)) ||
+      (after !== -1 && separatorIsBoundary(excerpt, after));
+  }
+  const leftOk = /[\p{Script=Han}”’」』）)】》]/u.test(previous);
+  const next = String.fromCodePoint(excerpt.codePointAt(right) ?? 0);
+  return leftOk && !hasNegationBefore(excerpt, left) && !LATIN_OR_NUMBER.test(next);
+}
+
+function indexNonIgnored(text) {
+  let stripped = "";
+  const starts = [];
+  const ends = [];
+  const questionPositions = new Set();
+  let nonIgnored = 0;
+  let offset = 0;
+  for (const char of text) {
+    if (QUESTION_MARK.test(char)) questionPositions.add(nonIgnored);
+    if (!IGNORED_CHAR.test(char)) {
+      starts[stripped.length] = offset;
+      stripped += char;
+      ends[stripped.length] = offset + char.length;
+      nonIgnored++;
+    }
+    offset += char.length;
+  }
+  return { stripped, starts, ends, questionPositions };
+}
+
+function inspectQuestionMarks(excerpt, start, end, candidateQuestions) {
+  let nonIgnored = 0;
+  let endedWithStopPunct = false;
+  for (const char of excerpt.slice(start, end)) {
+    if (QUESTION_MARK.test(char) && !candidateQuestions.has(nonIgnored)) return null;
+    if (!IGNORED_CHAR.test(char)) nonIgnored++;
+    if (!WHITESPACE.test(char) && !QUOTE_OR_BRACKET.test(char)) {
+      endedWithStopPunct = STOP_PUNCTUATION.test(char);
+    }
+  }
+  let i = end;
+  let pendingBoundaryWs = -1;
+  while (i < excerpt.length) {
+    if (SEPARATOR_PREFIX.test(excerpt.slice(i, i + 3))) {
+      return { extendedEnd: end, hasTrailingQuestion: false };
+    }
+    const char = String.fromCodePoint(excerpt.codePointAt(i));
+    if (WHITESPACE.test(char)) {
+      if (pendingBoundaryWs === -1 && whitespaceIsBoundary(excerpt, i)) pendingBoundaryWs = i;
+      i += char.length;
+      continue;
+    }
+    if (QUOTE_OR_BRACKET.test(char)) {
+      i += char.length;
+      continue;
+    }
+    if (STOP_PUNCTUATION.test(char)) {
+      let hasTrailingQuestion = false;
+      let lastQuestionEnd = end;
+      while (i < excerpt.length) {
+        if (SEPARATOR_PREFIX.test(excerpt.slice(i, i + 3))) break;
+        const p = String.fromCodePoint(excerpt.codePointAt(i));
+        if (WHITESPACE.test(p) || QUOTE_OR_BRACKET.test(p)) {
+          i += p.length;
+          continue;
+        }
+        if (!STOP_PUNCTUATION.test(p)) break;
+        i += p.length;
+        if (QUESTION_MARK.test(p)) {
+          if (!candidateQuestions.has(nonIgnored)) return null;
+          hasTrailingQuestion = true;
+          lastQuestionEnd = i;
+        }
+      }
+      return { extendedEnd: lastQuestionEnd, hasTrailingQuestion };
+    }
+    if (endedWithStopPunct) {
+      return { extendedEnd: end, hasTrailingQuestion: false };
+    }
+    if (pendingBoundaryWs !== -1) {
+      const afterWs = skipWhitespaceRight(excerpt, pendingBoundaryWs);
+      if (!MODAL_PARTICLE_PREFIX.test(excerpt.slice(afterWs))) {
+        return { extendedEnd: end, hasTrailingQuestion: false };
+      }
+      pendingBoundaryWs = -1;
+    }
+    if (!IGNORED_CHAR.test(char)) nonIgnored++;
+    i += char.length;
+  }
+  return { extendedEnd: end, hasTrailingQuestion: false };
+}
+
+function validMatchSpan(excerpt, start, end) {
+  if (start === undefined || end === undefined || start >= end) return false;
+  const text = excerpt.slice(start, end);
+  return !QUOTE_SEPARATOR.test(text) && !insideSeparator(excerpt, start) && !insideSeparator(excerpt, end - 1) &&
+    !/<[^>]*>/u.test(text);
+}
+
+function findExactTransitionMatch(excerpt, candidates, minimum) {
+  for (const quote of candidates) {
+    const { questionPositions } = indexNonIgnored(quote);
+    for (let start = excerpt.indexOf(quote); start !== -1; start = excerpt.indexOf(quote, start + 1)) {
+      const end = start + quote.length;
+      if (!validMatchSpan(excerpt, start, end)) continue;
+      const question = inspectQuestionMarks(excerpt, start, end, questionPositions);
+      if (!question) continue;
+      if (hasSkippedNegation(excerpt, start)) return NEGATED_TRANSITION;
+      if ([...quote].length < minimum) continue;
+      return { text: quote, start, method: "exact", ...question };
+    }
+  }
+  return null;
+}
+
+function findFuzzyTransitionMatch(excerpt, candidates, minimum) {
+  const source = indexNonIgnored(excerpt);
+  for (const quote of candidates) {
+    const { stripped, questionPositions } = indexNonIgnored(quote);
+    if (!stripped) continue;
+    for (let pos = source.stripped.indexOf(stripped); pos !== -1; pos = source.stripped.indexOf(stripped, pos + 1)) {
+      const start = source.starts[pos];
+      const end = source.ends[pos + stripped.length];
+      if (!validMatchSpan(excerpt, start, end)) continue;
+      const question = inspectQuestionMarks(excerpt, start, end, questionPositions);
+      if (!question) continue;
+      if (hasSkippedNegation(excerpt, start)) return NEGATED_TRANSITION;
+      const text = excerpt.slice(start, end);
+      if ([...text].length < minimum) continue;
+      return { text, start, method: "fuzzy", ...question };
+    }
+  }
+  return null;
+}
+
+function transitionQuote(excerpt, candidate, minimum = 4) {
+  if (!usable(candidate)) return null;
+  const trimmed = candidate.trim();
+  const normalized = plainExcerpt(candidate);
+  const candidates = [...new Set([trimmed, cleanModelQuote(trimmed), normalized, cleanModelQuote(normalized)].filter(Boolean))];
+  const aligned = findExactTransitionMatch(excerpt, candidates, minimum) ?? findFuzzyTransitionMatch(excerpt, candidates, minimum);
+  if (!aligned) return null;
+  if (aligned === NEGATED_TRANSITION) return NEGATED_TRANSITION;
+  const { text, start, method, extendedEnd, hasTrailingQuestion } = aligned;
+  const extendedText = excerpt.slice(start, extendedEnd);
+  let whole = expandToSentence(excerpt, extendedText, start, { includeTerminalPunctuation: method === "fuzzy" });
+  if (method === "fuzzy" && !hasTrailingQuestion && whole && [...whole.quote].length > MAX_TRANSITION_QUOTE_LENGTH) {
+    const unextended = expandToSentence(excerpt, text, start);
+    if (unextended && !QUESTION_MARK.test(excerpt.slice(unextended.end, whole.end))) whole = unextended;
+  }
+  return whole && [...whole.quote].length <= MAX_TRANSITION_QUOTE_LENGTH &&
+    !/<[^>]*>/u.test(whole.quote) ? whole.quote : null;
+}
+
+export function verifyDualTransition(rawTransition, rawExcerpt, outline, { minimumEvidence = 4, excerptIsPlain = false } = {}) {
   const from = resolvePath(rawTransition?.from, outline);
   const to = resolvePath(rawTransition?.to, outline);
   const summary = plainExcerpt(rawTransition?.summary).slice(0, 60);
-  if (!from || !to || from === to || !usable(summary)) return null;
+  if (!from || !to || from === to || !usable(summary) || typeof rawExcerpt !== "string") return null;
 
-  const evidence = align(rawExcerpt, rawTransition.evidence);
+  const excerpt = excerptIsPlain ? rawExcerpt : plainExcerpt(rawExcerpt);
+  const evidence = transitionQuote(excerpt, rawTransition.evidence, minimumEvidence);
+  if (evidence === NEGATED_TRANSITION) return null;
   if (rawTransition.from_evidence != null || rawTransition.to_evidence != null) {
-    const fromEvidence = align(rawExcerpt, rawTransition.from_evidence);
-    const toEvidence = align(rawExcerpt, rawTransition.to_evidence);
-    if (!fromEvidence || !toEvidence) return null;
-    return { from, to, summary, evidence: evidence ?? toEvidence, from_evidence: fromEvidence, to_evidence: toEvidence };
+    const fromEvidence = transitionQuote(excerpt, rawTransition.from_evidence);
+    const toEvidence = transitionQuote(excerpt, rawTransition.to_evidence);
+    if (!fromEvidence || !toEvidence || fromEvidence === NEGATED_TRANSITION || toEvidence === NEGATED_TRANSITION) return null;
+    return { from, to, summary, evidence, from_evidence: fromEvidence, to_evidence: toEvidence };
   }
   if (!evidence) return null;
-  const [fromEvidence, toEvidence] = splitLegacyEvidence(evidence);
-  return { from, to, summary, evidence, from_evidence: fromEvidence, to_evidence: toEvidence };
+  return { from, to, summary, evidence, from_evidence: null, to_evidence: null };
 }
 
 export function inferOutcome(card) {
@@ -259,13 +473,13 @@ function buildEdges(conditions, factors, cards) {
   return [...conditionEdges, ...factorEdges, ...outcomeEdges];
 }
 
-function assembleGraph({ outline, cards, rawGraph = null, sourcesById = null, tags = [] }, expanding) {
+function assembleGraph({ outline, cards, rawGraph = null, sourcesById = null, tags = [] }, existingIds) {
   const conditions = collectConditions(outline, rawGraph, tags);
-  const excerpts = new Map(cards.map(({ id }) => {
-    const source = sourcesById instanceof Map ? sourcesById.get(id) : sourcesById?.[id];
+  const sources = new Map(cards.map(({ id }) => [id, sourcesById instanceof Map ? sourcesById.get(id) : sourcesById?.[id]]));
+  const excerpts = new Map([...sources].map(([id, source]) => {
     return [id, typeof source === "string" ? source : source?.excerpt ?? source?.ContentText];
   }));
-  const selected = collectFactors(cards, rawGraph?.factors, excerpts, outline.paths, expanding);
+  const selected = collectFactors(cards, rawGraph?.factors, excerpts, outline.paths, Boolean(existingIds));
   const factors = selected.map(({ id, label, members, expandQuery }) => {
     const cardIds = [...members.keys()];
     const paths = new Set(cards.filter((card) => members.has(card.id)).map((card) => card.path));
@@ -275,21 +489,26 @@ function assembleGraph({ outline, cards, rawGraph = null, sourcesById = null, ta
   });
   const enriched = cards.map((card) => {
     const excerpt = excerpts.get(card.id);
-    // 增量请求可能只携带新卡的来源，沿用旧卡上已核验的双端切片。
-    const transition = verifyDualTransition(card.transition, excerpt ?? card.text, outline) ??
-      (!excerpt && card.transition?.from_evidence && hasTransitionProof(card.transition) ? card.transition : null);
+    let transition = null;
+    if (excerpt || !existingIds) {
+      transition = verifyDualTransition(card.transition, excerpt || card.text, outline, {
+        excerptIsPlain: !excerpt || typeof sources.get(card.id)?.excerpt === "string"
+      });
+    } else if (existingIds.has(card.id)) {
+      transition = card.transition ?? null;
+    }
     const outcome = inferOutcome({ ...card, transition });
     return { ...card, transition, outcome, conditions: enrichConditions(card, conditions, excerpt),
       factors: selected.filter(({ members }) => members.has(card.id)).map(({ id, label, members }) => ({
         id, label, evidence: members.get(card.id)
       })) };
   });
-  return { graph: { conditions, factors, outcomes: OUTCOMES, edges: buildEdges(conditions, factors, enriched) },
-    cards: pairCounterExamples(enriched, conditions) };
+  const paired = pairCounterExamples(enriched, conditions);
+  return { graph: { conditions, factors, outcomes: OUTCOMES, edges: buildEdges(conditions, factors, enriched) }, cards: paired };
 }
 
 export function buildGraph(input) {
-  return assembleGraph(input, false);
+  return assembleGraph(input);
 }
 
 export function mergeGraphPatch({ outline, existingCards, addedCards, existingGraph, sourcesById = null, tags = [] }) {
@@ -301,5 +520,9 @@ export function mergeGraphPatch({ outline, existingCards, addedCards, existingGr
     byId.set(card.id, card);
     addedCardIds.push(card.id);
   }
-  return { ...assembleGraph({ outline, cards: [...byId.values()], rawGraph: existingGraph, sourcesById, tags }, true), addedCardIds };
+  return {
+    ...assembleGraph({ outline, cards: [...byId.values()], rawGraph: existingGraph, sourcesById, tags },
+      new Set(existingCards.map(({ id }) => id))),
+    addedCardIds
+  };
 }
