@@ -220,6 +220,86 @@ test("改道逐字命中优先于标点宽容，避免被前文否定句拦截",
   });
 });
 
+test("改道问号核对覆盖连续标点、空白句界与语气词、延伸保留及逐字继续找下一处", () => {
+  const from = "我之前在上海做了三年产品经理。";
+  const summary = "从上海辞职回老家工作";
+  const check = (body, toEvidence) => verifyDualTransition({
+    from: "a", to: "b", summary, from_evidence: from, to_evidence: toEvidence
+  }, from + body, outline);
+  const keep = (toEvidence) => ({
+    from: "a", to: "b", summary, evidence: null, from_evidence: from, to_evidence: toEvidence
+  });
+
+  // 工单 BE-1 返工 8 表格十行原样断言
+  assert.equal(check("回老家工作……？我从没考虑过。", "回老家工作"), null);
+  assert.equal(check("回老家工作！？我从没考虑过。", "回老家工作"), null);
+  assert.equal(check("回老家工作～？我从没考虑过。", "回老家工作"), null);
+  assert.deepEqual(check("回老家工作……？我从没考虑过。", "回老家工作？"), keep("回老家工作……？"));
+  assert.equal(check("回老家工作 吗？我从没考虑过。", "回老家工作"), null);
+  assert.deepEqual(
+    check("后来我辞职回老家教书了 为什么不留在上海？因为离家太远了。", "后来我辞职回老家教书了"),
+    keep("后来我辞职回老家教书了")
+  );
+  const spacedQuestionBody = "我后来辞职回了老家,在县城教书，早知道能这么顺利 ？";
+  const spacedQuestion = check(spacedQuestionBody, "我后来辞职回了老家，在县城教书，早知道能这么顺利？");
+  assert.deepEqual(spacedQuestion, keep(spacedQuestionBody));
+  assert.deepEqual(verifyDualTransition(spacedQuestion, from + spacedQuestionBody, outline), spacedQuestion);
+  assert.deepEqual(
+    check("回老家工作？我从没考虑过。我并没说回老家,工作。去年我还是回老家工作了。", "回老家工作"),
+    keep("去年我还是回老家工作了。")
+  );
+  assert.equal(check("我辞职回老家教书？这些都是猜测。", "我辞职回老家教书，这些都是猜测。"), null);
+  assert.equal(check("我辞职回老家教书？这些都是猜测。", "我辞职回老家教书，这些都是猜测？"), null);
+
+  // 额外边角：连续标点/语气词/引号括号/空白句界（5 条丢、5 条保留）
+  assert.equal(check("回老家工作 了吧！？我从没考虑过。", "回老家工作"), null);
+  assert.equal(check("回老家工作 了 呢 ？我从没考虑过。", "回老家工作"), null);
+  assert.equal(check("他说“回老家工作！” ？我从没考虑过。", "回老家工作！"), null);
+  assert.equal(check("回老家工作（今年年底）……？我从没考虑过。", "回老家工作"), null);
+  assert.equal(check("我压根没打算 搬回老家吗？我只是随口问问。", "我压根没打算"), null);
+
+  assert.deepEqual(
+    check("后来我辞职回老家教书了\n“为什么不留在上海？”", "后来我辞职回老家教书了"),
+    keep("后来我辞职回老家教书了")
+  );
+  assert.deepEqual(
+    check("后来我辞职回老家教书了（在县城中学） 难道不该早点回来吗？", "后来我辞职回老家教书了"),
+    keep("后来我辞职回老家教书了（在县城中学）")
+  );
+  const multiQBody = "我辞职回了老家,在县城教书…… ？？后来也没后悔。";
+  const multiQ = check(multiQBody, "我辞职回了老家，在县城教书？");
+  assert.deepEqual(multiQ, keep("我辞职回了老家,在县城教书…… ？？"));
+  assert.deepEqual(verifyDualTransition(multiQ, from + multiQBody, outline), multiQ);
+  assert.deepEqual(check("我辞职回了老家……！谁说小城没机会？", "我辞职回了老家"), keep("我辞职回了老家"));
+  assert.deepEqual(
+    check("后来我辞职回老家教书了 了解当地行情吗？其实早打听过了。", "后来我辞职回老家教书了"),
+    keep("后来我辞职回老家教书了")
+  );
+});
+
+test("改道 240 字回退遇到连续标点含问号时拒收，且查找跳过过短命中保留后一处合格旧单段", () => {
+  const from = "我在上海做了四年软件开发。";
+  const body = "我辞职回了老家," + "教书育人".repeat(58);
+  const candidate = body.replace(",", "，");
+  const rawLong = { from: "a", to: "b", summary: "从上海辞职回老家教书", from_evidence: from, to_evidence: candidate };
+  assert.equal(verifyDualTransition(rawLong, `${from}${body}……？现在我还留在上海。`, outline), null);
+  assert.equal(
+    verifyDualTransition({ ...rawLong, to_evidence: `${candidate}？` }, `${from}${body}……？现在我还留在上海。`, outline),
+    null
+  );
+
+  const legacyExcerpt = "后来我辞职回老家教书了。后来我辞职,回老家教书了。";
+  const legacyRaw = { from: "a", to: "b", summary: "从上海辞职回老家教书", evidence: "后来我辞职，回老家教书了" };
+  assert.deepEqual(
+    verifyDualTransition(legacyRaw, legacyExcerpt, outline, { minimumEvidence: 12 }),
+    { ...legacyRaw, evidence: "后来我辞职,回老家教书了。", from_evidence: null, to_evidence: null }
+  );
+  assert.equal(
+    verifyDualTransition(legacyRaw, `我并没有 ${legacyExcerpt}`, outline, { minimumEvidence: 12 }),
+    null
+  );
+});
+
 test("旧图谱条件和变数丢弃删掉否定词后才找到的次优证据", () => {
   const text = "我读博第二年开始跟师兄一起写论文，当时每周需要交一篇阅读笔记。";
   const negative = "我并不---信任这位导师，组里很多事情他都交给师兄师姐拿主意。";

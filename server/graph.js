@@ -13,11 +13,18 @@ export const OUTCOMES = [
 const PATHS = ["a", "b"];
 const MAX_TRANSITION_QUOTE_LENGTH = 240;
 const NEGATED_TRANSITION = Symbol();
-const IGNORED_CHAR = /[\p{P}\s]/u;
+const SENTENCE_PUNCTUATION = /[。！？!?…；;~～]/u;
+const CLAUSE_PUNCTUATION = /[。！？!?…；;~～，,：:]/u;
+const WHITESPACE = /\s/u;
+const WORD_CHAR = /[\p{L}\p{N}]/u;
+const LATIN_OR_NUMBER = /[\p{Script=Latin}\p{N}]/u;
+const NEGATION = /[不没未别无非勿莫]/u;
+const IGNORED_CHAR = /[\p{P}\s~～]/u;
 const QUESTION_MARK = /[?？]/u;
 const QUOTE_OR_BRACKET = /[\p{Ps}\p{Pe}\p{Pi}\p{Pf}"'＂＇]/u;
 const STOP_PUNCTUATION = /[\p{P}~～]/u;
 const SEPARATOR_PREFIX = /^([-=_*·—－])\1{2,}/u;
+const MODAL_PARTICLE_PREFIX = /^(?:了\s*)?[吗呢吧么嘛]/u;
 const STRUGGLE = /高压|挣扎|崩溃|焦虑|延毕|迷茫|两难|煎熬|拉扯|难熬|顶不住|压力(?:很大|太大)|失眠|折磨/u;
 const TOPICS = [
   ["advisor", "导师与团队关系", ["导师", "初步了解导师", "熟悉课题组"], /导师|博导|课题组|组会|老板|师门/u],
@@ -64,6 +71,61 @@ function insideSeparator(excerpt, index) {
   return separatorEndsAt(excerpt, index) || separatorEndsAt(excerpt, index + 1) || separatorEndsAt(excerpt, index + 2);
 }
 
+function separatorStartAt(excerpt, index) {
+  if (!insideSeparator(excerpt, index)) return -1;
+  while (index > 0 && excerpt[index - 1] === excerpt[index]) index--;
+  return index;
+}
+
+function skipWhitespaceLeft(excerpt, index) {
+  while (index > 0 && WHITESPACE.test(excerpt[index - 1])) index--;
+  return index;
+}
+
+function skipWhitespaceRight(excerpt, index) {
+  while (index < excerpt.length && WHITESPACE.test(excerpt[index])) index++;
+  return index;
+}
+
+function charBefore(excerpt, end) {
+  return [...excerpt.slice(Math.max(0, end - 2), end)].at(-1) ?? "";
+}
+
+function hasNegationBefore(excerpt, end) {
+  let words = 0;
+  let inClause = true;
+  while (end > 0 && (inClause || words < 3)) {
+    const char = charBefore(excerpt, end);
+    end -= char.length;
+    if (CLAUSE_PUNCTUATION.test(char)) inClause = false;
+    if (!WORD_CHAR.test(char)) continue;
+    if (NEGATION.test(char)) return true;
+    words++;
+  }
+  return false;
+}
+
+function separatorIsBoundary(excerpt, start) {
+  const left = skipWhitespaceLeft(excerpt, start);
+  return left === 0 || SENTENCE_PUNCTUATION.test(excerpt[left - 1]) || !hasNegationBefore(excerpt, left);
+}
+
+function whitespaceIsBoundary(excerpt, index) {
+  const left = skipWhitespaceLeft(excerpt, index);
+  const right = skipWhitespaceRight(excerpt, index);
+  const previous = charBefore(excerpt, left);
+  if (SENTENCE_PUNCTUATION.test(previous)) return true;
+  const before = separatorStartAt(excerpt, left - 1);
+  const after = separatorStartAt(excerpt, right);
+  if (before !== -1 || after !== -1) {
+    return (before !== -1 && separatorIsBoundary(excerpt, before)) ||
+      (after !== -1 && separatorIsBoundary(excerpt, after));
+  }
+  const leftOk = /[\p{Script=Han}”’」』）)】》]/u.test(previous);
+  const next = String.fromCodePoint(excerpt.codePointAt(right) ?? 0);
+  return leftOk && !hasNegationBefore(excerpt, left) && !LATIN_OR_NUMBER.test(next);
+}
+
 function indexNonIgnored(text) {
   let stripped = "";
   const starts = [];
@@ -84,28 +146,66 @@ function indexNonIgnored(text) {
   return { stripped, starts, ends, questionPositions };
 }
 
-function questionMarksAlign(excerpt, start, end, candidateQuestions) {
+function inspectQuestionMarks(excerpt, start, end, candidateQuestions) {
   let nonIgnored = 0;
   let endedWithStopPunct = false;
   for (const char of excerpt.slice(start, end)) {
-    if (QUESTION_MARK.test(char) && !candidateQuestions.has(nonIgnored)) return false;
+    if (QUESTION_MARK.test(char) && !candidateQuestions.has(nonIgnored)) return null;
     if (!IGNORED_CHAR.test(char)) nonIgnored++;
-    if (!/\s/u.test(char) && !QUOTE_OR_BRACKET.test(char)) {
+    if (!WHITESPACE.test(char) && !QUOTE_OR_BRACKET.test(char)) {
       endedWithStopPunct = STOP_PUNCTUATION.test(char);
     }
   }
-  for (let i = end; i < excerpt.length; ) {
-    if (SEPARATOR_PREFIX.test(excerpt.slice(i, i + 3))) break;
-    const char = String.fromCodePoint(excerpt.codePointAt(i));
-    i += char.length;
-    if (/\s/u.test(char) || QUOTE_OR_BRACKET.test(char)) continue;
-    if (STOP_PUNCTUATION.test(char)) {
-      return !QUESTION_MARK.test(char) || candidateQuestions.has(nonIgnored);
+  let i = end;
+  let pendingBoundaryWs = -1;
+  while (i < excerpt.length) {
+    if (SEPARATOR_PREFIX.test(excerpt.slice(i, i + 3))) {
+      return { extendedEnd: end, hasTrailingQuestion: false };
     }
-    if (endedWithStopPunct) break;
+    const char = String.fromCodePoint(excerpt.codePointAt(i));
+    if (WHITESPACE.test(char)) {
+      if (pendingBoundaryWs === -1 && whitespaceIsBoundary(excerpt, i)) pendingBoundaryWs = i;
+      i += char.length;
+      continue;
+    }
+    if (QUOTE_OR_BRACKET.test(char)) {
+      i += char.length;
+      continue;
+    }
+    if (STOP_PUNCTUATION.test(char)) {
+      let hasTrailingQuestion = false;
+      let lastQuestionEnd = end;
+      while (i < excerpt.length) {
+        if (SEPARATOR_PREFIX.test(excerpt.slice(i, i + 3))) break;
+        const p = String.fromCodePoint(excerpt.codePointAt(i));
+        if (WHITESPACE.test(p) || QUOTE_OR_BRACKET.test(p)) {
+          i += p.length;
+          continue;
+        }
+        if (!STOP_PUNCTUATION.test(p)) break;
+        i += p.length;
+        if (QUESTION_MARK.test(p)) {
+          if (!candidateQuestions.has(nonIgnored)) return null;
+          hasTrailingQuestion = true;
+          lastQuestionEnd = i;
+        }
+      }
+      return { extendedEnd: lastQuestionEnd, hasTrailingQuestion };
+    }
+    if (endedWithStopPunct) {
+      return { extendedEnd: end, hasTrailingQuestion: false };
+    }
+    if (pendingBoundaryWs !== -1) {
+      const afterWs = skipWhitespaceRight(excerpt, pendingBoundaryWs);
+      if (!MODAL_PARTICLE_PREFIX.test(excerpt.slice(afterWs))) {
+        return { extendedEnd: end, hasTrailingQuestion: false };
+      }
+      pendingBoundaryWs = -1;
+    }
     if (!IGNORED_CHAR.test(char)) nonIgnored++;
+    i += char.length;
   }
-  return true;
+  return { extendedEnd: end, hasTrailingQuestion: false };
 }
 
 function validMatchSpan(excerpt, start, end) {
@@ -115,20 +215,23 @@ function validMatchSpan(excerpt, start, end) {
     !/<[^>]*>/u.test(text);
 }
 
-function findExactTransitionMatch(excerpt, candidates) {
+function findExactTransitionMatch(excerpt, candidates, minimum) {
   for (const quote of candidates) {
     const { questionPositions } = indexNonIgnored(quote);
     for (let start = excerpt.indexOf(quote); start !== -1; start = excerpt.indexOf(quote, start + 1)) {
       const end = start + quote.length;
       if (!validMatchSpan(excerpt, start, end)) continue;
-      if (!questionMarksAlign(excerpt, start, end, questionPositions)) continue;
-      return { text: quote, start, method: "exact" };
+      const question = inspectQuestionMarks(excerpt, start, end, questionPositions);
+      if (!question) continue;
+      if (hasSkippedNegation(excerpt, start)) return NEGATED_TRANSITION;
+      if ([...quote].length < minimum) continue;
+      return { text: quote, start, method: "exact", ...question };
     }
   }
   return null;
 }
 
-function findFuzzyTransitionMatch(excerpt, candidates) {
+function findFuzzyTransitionMatch(excerpt, candidates, minimum) {
   const source = indexNonIgnored(excerpt);
   for (const quote of candidates) {
     const { stripped, questionPositions } = indexNonIgnored(quote);
@@ -137,8 +240,12 @@ function findFuzzyTransitionMatch(excerpt, candidates) {
       const start = source.starts[pos];
       const end = source.ends[pos + stripped.length];
       if (!validMatchSpan(excerpt, start, end)) continue;
-      if (!questionMarksAlign(excerpt, start, end, questionPositions)) continue;
-      return { text: excerpt.slice(start, end), start, method: "fuzzy" };
+      const question = inspectQuestionMarks(excerpt, start, end, questionPositions);
+      if (!question) continue;
+      if (hasSkippedNegation(excerpt, start)) return NEGATED_TRANSITION;
+      const text = excerpt.slice(start, end);
+      if ([...text].length < minimum) continue;
+      return { text, start, method: "fuzzy", ...question };
     }
   }
   return null;
@@ -149,13 +256,13 @@ function transitionQuote(excerpt, candidate, minimum = 4) {
   const trimmed = candidate.trim();
   const normalized = plainExcerpt(candidate);
   const candidates = [...new Set([trimmed, cleanModelQuote(trimmed), normalized, cleanModelQuote(normalized)].filter(Boolean))];
-  const aligned = findExactTransitionMatch(excerpt, candidates) ?? findFuzzyTransitionMatch(excerpt, candidates);
+  const aligned = findExactTransitionMatch(excerpt, candidates, minimum) ?? findFuzzyTransitionMatch(excerpt, candidates, minimum);
   if (!aligned) return null;
-  const { text, start, method } = aligned;
-  if (hasSkippedNegation(excerpt, start)) return NEGATED_TRANSITION;
-  if ([...text].length < minimum) return null;
-  let whole = expandToSentence(excerpt, text, start, { includeTerminalPunctuation: method === "fuzzy" });
-  if (method === "fuzzy" && whole && [...whole.quote].length > MAX_TRANSITION_QUOTE_LENGTH) {
+  if (aligned === NEGATED_TRANSITION) return NEGATED_TRANSITION;
+  const { text, start, method, extendedEnd, hasTrailingQuestion } = aligned;
+  const extendedText = excerpt.slice(start, extendedEnd);
+  let whole = expandToSentence(excerpt, extendedText, start, { includeTerminalPunctuation: method === "fuzzy" });
+  if (method === "fuzzy" && !hasTrailingQuestion && whole && [...whole.quote].length > MAX_TRANSITION_QUOTE_LENGTH) {
     const unextended = expandToSentence(excerpt, text, start);
     if (unextended && !QUESTION_MARK.test(excerpt.slice(unextended.end, whole.end))) whole = unextended;
   }
