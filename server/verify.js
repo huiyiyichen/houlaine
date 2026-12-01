@@ -1,7 +1,9 @@
 const entities = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: "\u00a0" };
 const SENTENCE_PUNCTUATION = /[。！？!?…；;~～]/u;
+const CLAUSE_PUNCTUATION = /[。！？!?…；;~～，,：:]/u;
 const WHITESPACE = /\s/u;
 const WORD_CHAR = /[\p{L}\p{N}]/u;
+const LATIN_OR_NUMBER = /[\p{Script=Latin}\p{N}]/u;
 const NEGATION = /[不没未别无非勿莫]/u;
 export const QUOTE_SEPARATOR = /([-=_*·—－])\1{2,}/u;
 
@@ -57,11 +59,13 @@ function charBefore(excerpt, end) {
   return [...excerpt.slice(Math.max(0, end - 2), end)].at(-1) ?? "";
 }
 
-function hasRecentNegation(excerpt, end) {
+function hasNegationBefore(excerpt, end) {
   let words = 0;
-  while (end > 0 && words < 3) {
+  let inClause = true;
+  while (end > 0 && (inClause || words < 3)) {
     const char = charBefore(excerpt, end);
     end -= char.length;
+    if (CLAUSE_PUNCTUATION.test(char)) inClause = false;
     if (!WORD_CHAR.test(char)) continue;
     if (NEGATION.test(char)) return true;
     words++;
@@ -71,14 +75,14 @@ function hasRecentNegation(excerpt, end) {
 
 function separatorIsBoundary(excerpt, start) {
   const left = skipWhitespaceLeft(excerpt, start);
-  return left === 0 || SENTENCE_PUNCTUATION.test(excerpt[left - 1]) || !hasRecentNegation(excerpt, left);
+  return left === 0 || SENTENCE_PUNCTUATION.test(excerpt[left - 1]) || !hasNegationBefore(excerpt, left);
 }
 
 export function cutsNegationAtWhitespace(excerpt, index) {
   const left = skipWhitespaceLeft(excerpt, index);
   if (left === skipWhitespaceRight(excerpt, index) || SENTENCE_PUNCTUATION.test(charBefore(excerpt, left))) return false;
   const separator = separatorStartAt(excerpt, left - 1);
-  return (separator === -1 || !separatorIsBoundary(excerpt, separator)) && hasRecentNegation(excerpt, left);
+  return (separator === -1 || !separatorIsBoundary(excerpt, separator)) && hasNegationBefore(excerpt, left);
 }
 
 function quoteEdgesAvoidSeparators(excerpt, start, end) {
@@ -107,7 +111,8 @@ function boundaryAt(excerpt, index) {
       (after !== -1 && separatorIsBoundary(excerpt, after));
   }
   const leftOk = /[\p{Script=Han}”’」』）)】》]/u.test(previous);
-  return leftOk && !hasRecentNegation(excerpt, left) && !/[A-Za-z0-9]/u.test(excerpt[right] ?? "");
+  const next = String.fromCodePoint(excerpt.codePointAt(right) ?? 0);
+  return leftOk && !hasNegationBefore(excerpt, left) && !LATIN_OR_NUMBER.test(next);
 }
 
 function startsSentence(excerpt, start) {

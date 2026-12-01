@@ -67,13 +67,10 @@ export async function loadPrepared(cacheDirectory = cacheRoot) {
         contextAfter: card.contextAfter ?? aligned.contextAfter
       } : {};
       const assessment = annotations.get(card.id);
-      const rawTransition = assessment?.transition;
-      const hasDualEvidence = rawTransition?.from_evidence != null || rawTransition?.to_evidence != null;
       return {
         ...card, ...metadata,
         conditions: card.conditions ?? assessment?.conditions,
-        factors: card.factors ?? assessment?.factors,
-        transition: hasDualEvidence ? { ...rawTransition, ...card.transition } : card.transition
+        factors: card.factors ?? assessment?.factors
       };
     });
     Object.assign(result, buildGraph({ outline: preset, cards, rawGraph: input.graph ?? null, sourcesById, tags }));

@@ -77,7 +77,16 @@ test("空白前紧挨的三个字内有否定字时，后半句不能单独引�
     assert.deepEqual(expandToSentence(source, quote), { quote: source, start: 0, end: source.length });
     assert.equal(sentenceCount(source), 1);
   }
-  assert.equal(sentenceAligned("我过去不觉得累 后来换了工作。", "后来换了工作。"), true);
+  // 4.2 现同时检查当前小句，所以离空格超过三个字的“不”也不能截掉。
+  assert.equal(sentenceAligned("我过去不觉得累 后来换了工作。", "后来换了工作。"), false);
+});
+
+test("全角数字和拉丁字母前的空格不是句界", () => {
+  for (const ending of ["２０２５ 届的名额，当时我已经在原单位做了两年合同工。", "Ａ 组的名额，当时我已经在原单位做了两年合同工。"]) {
+    const source = "我拿到的是 " + ending;
+    assert.equal(sentenceAligned(source, ending), false, ending);
+    assert.deepEqual(expandToSentence(source, ending), { quote: source, start: 0, end: source.length });
+  }
 });
 
 test("连续三个相同分隔符后能定位和扩句，引用不能带进去或跨过去", () => {

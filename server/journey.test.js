@@ -22,6 +22,7 @@ import {
   sanitizeBadge,
   understand
 } from "./journey.js";
+import { expandToSentence, sentenceAligned } from "./verify.js";
 import { createLlm } from "./llm.js";
 import { loadPrepared } from "./prepared.js";
 import { stageNames, undatedStageName } from "./presets.js";
@@ -159,7 +160,7 @@ test("buildJourney 恢复实体解码后的引文物理切片，双端改道和�
   assert.equal(opposite.transition, undefined);
   assert.equal(opposite.outcome, null);
   assert.ok(!result.graph.edges.some(({ layer, source }) => layer === "card_to_outcome" && source === opposite.id));
-  assert.deepEqual(card.transition, { ...legacy, from_evidence: before, to_evidence: destination });
+  assert.deepEqual(card.transition, { ...legacy, evidence: before + quote, from_evidence: null, to_evidence: null });
   assert.equal(result.map.transitions.length, 1);
   assert.deepEqual(result.map.transitions[0], { card: card.id, ...card.transition, author: card.author, year: card.year, url: card.url });
   assert.deepEqual(result.graph.outcomes.map(({ id }) => id), ["steady", "struggle", "regret", "switched"]);
@@ -320,6 +321,31 @@ test("预置刷新拒绝漏字候选，只接受可逐字核对的标点恢复",
   assert.equal(alignPresetQuote(beforeDivider + "---后来我在家附近找到了工作。", beforeDivider)?.text, beforeDivider);
 });
 
+test("远处否定词挡住三个半句探针，刷新只接收带否定的整句", () => {
+  const trust = "信任这位导师，组里很多事情他都交给师兄师姐拿主意，我后来只好自己联系别的组做实验。";
+  const regret = "后悔读博，组里很多事情他都交给师兄师姐拿主意，我后来只好自己联系别的组做实验。";
+  for (const [source, tail, expected] of [
+    ["我并不--- 打心底 " + trust, trust, null],
+    ["我并不 打心底 " + trust, trust, "我并不 打心底 " + trust],
+    ["我并没有像别人那样 " + regret, regret, "我并没有像别人那样 " + regret],
+    ["我并不打心底---" + trust, trust, null]
+  ]) {
+    assert.equal(sentenceAligned(source, tail), false, source);
+    assert.equal(expandToSentence(source, tail)?.quote ?? null, expected, source);
+    assert.equal(alignPresetQuote(source, tail)?.text ?? null, expected, source);
+  }
+  assert.equal(hasAffirmativeRegret("我并没有像别人那样 " + regret), false);
+});
+
+test("预置刷新两侧上下文先切分隔线再截长度", () => {
+  const quote = "我在上海工作的第二年搬到单位旁边，晚上回家更早，也能按时吃饭了。";
+  const before = "乙".repeat(118);
+  const after = "甲".repeat(118);
+  const result = alignPresetQuote(`上文---${before} ${quote} ${after}---后文。`, quote);
+  assert.equal(result?.text, quote);
+  assert.deepEqual([result.contextBefore, result.contextAfter], [before, after]);
+});
+
 test("每条路独立分组，陌生、重复和跨路 ID 或调用失败会使该路回到核对后阶段", async (t) => {
   const excerpts = [
     "我留在上海工作的第二年搬到了地铁站，每天上下班少花一个小时。",
@@ -436,7 +462,7 @@ test("expandBranch 定向并发搜词与母问题长尾召回，审验新增卡�
   assert.equal(journey.cards[0].counterExampleId, null);
   assert.deepEqual(result.graph.factors.find(({ id }) => id === factor.id).cardIds, ["answer-9901", added.id]);
   assert.equal(result.map.transitions[0].from_evidence, from);
-  assert.equal(result.map.transitions[0].to_evidence, to);
+  assert.equal(result.map.transitions[0].to_evidence, text);
   assert.ok(journey.gaps.some(({ path, stage }) => path === "b" && stage === 1));
   assert.ok(!result.gaps.some(({ path, stage }) => path === "b" && stage === 1));
 
@@ -861,7 +887,8 @@ test("prepared.js 清理 opening 的 author 与 asks，并按 Asia/Shanghai 输�
       ],
       assessments: [
         { key: "answer:100", is_first_person: true, path: "a", stage: 0, outcome: "steady",
-          quote: legacyText.slice(1), conditions: { cond_money: { weight: 0.85, evidence: quote } } },
+          quote: legacyText.slice(1), conditions: { cond_money: { weight: 0.85, evidence: quote } },
+          transition: { from: "b", to: "a", summary: "多数人辞职后选择搬家", from_evidence: "我决定辞掉北京的工作", to_evidence: "回到省会" } },
         { key: "answer:200", is_first_person: true, path: "b", stage: 1, outcome: "regret",
           quote: "毕业后我直接去企业工作了，头两年每天都在跑现场，收获比想象中更踏实。",
           concerns: [{ key: "钱", quote: income }, { key: "导师", quote: "我进组以后每周都要和导师讨论进度。" }] }
@@ -873,6 +900,7 @@ test("prepared.js 清理 opening 的 author 与 asks，并按 Asia/Shanghai 输�
     await writeFile(join(dir, "phd.json"), JSON.stringify(snapshot), "utf8");
     const { prepared, opening } = await loadPrepared(pathToFileURL(dir + "/"));
     const cards = prepared.get("phd").cards;
+    assert.equal(cards[0].transition, null);
     assert.deepEqual(cards.map(({ outcome, later }) => [outcome, later]), [[null, null], [null, null]]);
     assert.equal(cards[0].text, legacyText);
     assert.deepEqual(cards[0].event, { quote: legacyText });
@@ -2163,7 +2191,10 @@ test("【新功能 B】横穿小径 transition 铁律核对：逐字 evidence>=1
   assert.ok(assembled.map.transitions.some((t) => t.card === "answer-9101" && t.from === "a" && t.to === "b"));
   assert.ok(assembled.map.transitions.some((t) => t.card === "answer-9105" && t.from === "b" && t.to === "a"));
   const sample = assembled.map.transitions.find((t) => t.card === "answer-9105");
-  assert.deepEqual(Object.keys(sample).sort(), ["author", "card", "evidence", "from", "summary", "to", "url", "year"]);
+  assert.deepEqual(Object.keys(sample).sort(), ["author", "card", "evidence", "from", "from_evidence", "summary", "to", "to_evidence", "url", "year"]);
+  assert.equal(sample.evidence, qSwitchBA1);
+  assert.equal(sample.from_evidence, null);
+  assert.equal(sample.to_evidence, null);
   assert.equal(sample.author, "讲述者9105");
   assert.equal(sample.year, 2024);
   assert.equal(sample.url, "https://www.zhihu.com/answer/9105");

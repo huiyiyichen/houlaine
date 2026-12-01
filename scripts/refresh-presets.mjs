@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { alignQuote } from "../server/aligner.js";
-import { buildGraph, verifyDualTransition } from "../server/graph.js";
+import { buildGraph } from "../server/graph.js";
 import {
   assembleJourney,
   cardQuoteContext,
@@ -14,7 +14,8 @@ import {
   isCommercialOrAdSource,
   isIntroTeaserQuote,
   isReaderLetterOrSubmission,
-  sanitizeBadge
+  sanitizeBadge,
+  verifyTransition
 } from "../server/journey.js";
 import { createLlm } from "../server/llm.js";
 import { presets, stageNames } from "../server/presets.js";
@@ -586,7 +587,7 @@ function filterAndGroundCandidates(preset, rawByKey, extracted, verifiedMap, all
       quote,
       tags,
       ...(roleFromText ? { role_from_text: roleFromText } : {}),
-      ...(rawTransition?.from_evidence && rawTransition.to_evidence ? { transition: rawTransition } : {})
+      ...(rawTransition ? { transition: rawTransition } : {})
     };
     const probe = assembleJourney(
       preset,
@@ -976,12 +977,8 @@ function enrichSnapshot(preset, payload, allowedTags, { local = false } = {}) {
     const endpoints = local && previous && LOCAL_TRANSITION_ENDPOINTS[key];
     const transitionInput = endpoints
       ? { ...previous, from_evidence: endpoints[0], to_evidence: endpoints[1] } : previous;
-    const transition = verifyDualTransition(transitionInput, source.excerpt, preset);
-    if (previous && (!transition || transition.to !== path ||
-        ["from_evidence", "to_evidence"].some((field) =>
-          verifiedQuote(source.excerpt, transition[field], 4) !== transition[field] ||
-          (endpoints && transition[field] !== transitionInput[field])
-        ))) throw new Error(`${preset.id}/${key} 改道双端未通过原文核对`);
+    const transition = verifyTransition(transitionInput, source, preset);
+    if (transition && transition.to !== path) throw new Error(`${preset.id}/${key} 改道终点与路线不一致`);
 
     return {
       id, path, stage, text: quote, transition,
@@ -1003,7 +1000,9 @@ function enrichSnapshot(preset, payload, allowedTags, { local = false } = {}) {
   if (checked.funnel.dropped_mismatch || checked.cards.length !== cards.length ||
       ["a", "b"].some((path) => checked.coverage[path] < 2) || enriched.some((card) =>
     checkedById.get(card.id)?.text !== card.text ||
-    (card.transition && !checkedById.get(card.id)?.transition?.to_evidence)
+    (card.transition && ["evidence", "from_evidence", "to_evidence"].some((field) =>
+      checkedById.get(card.id)?.transition?.[field] !== card.transition[field]
+    ))
   )) throw new Error(`${preset.id} 快照渲染前的卡片核对失败`);
   const layers = new Set(graph.edges.map(({ layer }) => layer));
   const outcomeEdges = graph.edges.filter(({ layer }) => layer === "card_to_outcome");

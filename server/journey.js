@@ -1,6 +1,6 @@
 import { alignEvidence, alignQuote } from "./aligner.js";
 import { AppError } from "./errors.js";
-import { buildGraph, inferOutcome, mergeGraphPatch, verifyDualTransition } from "./graph.js";
+import { buildGraph, carryTransitionSources, inferOutcome, mergeGraphPatch, verifyDualTransition } from "./graph.js";
 import { stageNames, undatedStageName } from "./presets.js";
 import { rankSources } from "./ranker.js";
 import { boundaries, enforceRisk, screenRisk } from "./risk.js";
@@ -163,14 +163,14 @@ export function validateSituation(situation) {
 export function hasAffirmativeRegret(text) {
   if (typeof text !== "string" || !text) return false;
   const effectiveText = text.replace(REGRET_REVERSED_RE, " ");
-  for (const clause of effectiveText.split(/[，,。！？!?;；\n]+/u)) {
+  for (const { 0: clause, index } of effectiveText.matchAll(/[^，,。！？!?;；\n]+/gu)) {
     if (!clause.trim()) continue;
     if (REGRET_STRONG_PHRASE_RE.test(clause)) return true;
     if (REGRET_HYPOTHETICAL_CLAUSE_RE.test(clause)) continue;
     for (const match of clause.matchAll(REGRET_TERM_RE)) {
       const before = clause.slice(Math.max(0, match.index - 12), match.index);
       const after = clause.slice(match.index + match[0].length);
-      if (REGRET_NEGATION_PREFIX_RE.test(before) || cutsNegationAtWhitespace(clause, match.index)) continue;
+      if (REGRET_NEGATION_PREFIX_RE.test(before) || cutsNegationAtWhitespace(effectiveText, index + match.index)) continue;
       if (REGRET_QUESTION_AFTER_RE.test(after)) continue;
       return true;
     }
@@ -764,21 +764,17 @@ function mapEntry(entry, cardsById, path) {
   return { text: value, from: from.slice(0, 4) };
 }
 
-function verifyTransition(rawTransition, source, outline) {
+export function verifyTransition(rawTransition, source, outline) {
   if (!rawTransition || typeof rawTransition !== "object") return null;
   const from = resolvePathKey(rawTransition.from, outline);
   const to = resolvePathKey(rawTransition.to, outline);
   const summary = plainExcerpt(rawTransition.summary).slice(0, 60);
   if (Array.from(summary).length < 4 || statistical.test(summary) || FORBIDDEN_COPY_RE.test(summary)) return null;
-  const evidence = matchVerifiedQuote(source.excerpt, rawTransition.evidence, MIN_TRANSITION_EVIDENCE_LENGTH);
-  const transition = verifyDualTransition({ ...rawTransition, from, to, summary, evidence }, source.excerpt, outline);
+  const transition = verifyDualTransition({ ...rawTransition, from, to, summary }, source.excerpt, outline,
+    { minimumEvidence: MIN_TRANSITION_EVIDENCE_LENGTH });
   if (!transition) return null;
-  const unsafeEvidence = (text) => statistical.test(text) || isThirdPartyNarration(text);
-  if (unsafeEvidence(transition.evidence)) return null;
-  if (rawTransition.from_evidence == null && rawTransition.to_evidence == null) return { from, to, summary, evidence };
-  for (const key of ["from_evidence", "to_evidence"]) {
-    if (unsafeEvidence(transition[key]) || quoteCharacters(transition[key]) !== quoteCharacters(rawTransition[key])) return null;
-  }
+  if ([transition.evidence, transition.from_evidence, transition.to_evidence]
+    .some((text) => text && (statistical.test(text) || isThirdPartyNarration(text)))) return null;
   return transition;
 }
 
@@ -1008,7 +1004,7 @@ function indexSourcesByCardId(sources) {
 }
 
 function omitEmptyTransitions(cards) {
-  return cards.map(({ transition, ...card }) => transition ? { ...card, transition } : card);
+  return carryTransitionSources(cards, cards.map(({ transition, ...card }) => transition ? { ...card, transition } : card));
 }
 
 export function assembleJourney(
@@ -1061,7 +1057,7 @@ export function assembleJourney(
   });
   const sourcesById = indexSourcesByCardId(sources);
   const { graph, cards: enriched } = buildGraph({ outline, cards, rawGraph: synthesis.graph ?? null, sourcesById, tags });
-  map.transitions = buildMapTransitions(cards);
+  map.transitions = buildMapTransitions(enriched);
   return {
     title: outline.title, paths: outline.paths, funnel, coverage, stages,
     cards: omitEmptyTransitions(enriched), graph, gaps, map, generated_at: generatedAt,
@@ -1600,16 +1596,8 @@ async function verifyExperiencePlacement(outline, sources, assessments, cards, l
       const hasStageEvidence = Boolean(matchVerifiedQuote(source.excerpt, accepted.stage_evidence, 3));
       finalStage = hasStageEvidence ? rawStage : UNDATED_STAGE;
     }
-    let transition = candidate.transition;
-    if (Object.hasOwn(accepted, "transition")) {
-      const raw = accepted.transition;
-      transition = verifyTransition(raw, source, outline);
-      const proposed = candidate.transition;
-      if (transition && raw.from_evidence == null && raw.to_evidence == null &&
-          transition.from === proposed?.from && transition.to === proposed.to) {
-        transition = { ...proposed, summary: transition.summary, evidence: transition.evidence };
-      }
-    }
+    const transition = Object.hasOwn(accepted, "transition")
+      ? verifyTransition(accepted.transition, source, outline) : candidate.transition;
     return { ...item, path: accepted.path, stage: finalStage, transition };
   });
 }

@@ -1,7 +1,7 @@
 import { alignEvidence } from "./aligner.js";
 import { hasAffirmativeRegret } from "./journey.js";
 import { stageNames, undatedStageName } from "./presets.js";
-import { cutsNegationAtWhitespace, plainExcerpt } from "./verify.js";
+import { cutsNegationAtWhitespace, expandToSentence, plainExcerpt, verifiedQuote } from "./verify.js";
 
 export const OUTCOMES = [
   { id: "steady", label: "走顺/留下来" },
@@ -11,6 +11,9 @@ export const OUTCOMES = [
 ];
 
 const PATHS = ["a", "b"];
+const MAX_TRANSITION_QUOTE_LENGTH = 240;
+// 已核对改道的摘要随卡片数组回收，供增量合并复核。
+const transitionSources = new WeakMap();
 const STRUGGLE = /高压|挣扎|崩溃|焦虑|延毕|迷茫|两难|煎熬|拉扯|难熬|顶不住|压力(?:很大|太大)|失眠|折磨/u;
 const TOPICS = [
   ["advisor", "导师与团队关系", ["导师", "初步了解导师", "熟悉课题组"], /导师|博导|课题组|组会|老板|师门/u],
@@ -49,36 +52,31 @@ function resolvePath(value, outline) {
   ));
 }
 
-function splitLegacyEvidence(evidence) {
-  const midpoint = evidence.length / 2;
-  const cuts = [...evidence.matchAll(/[，,。！？!?；;、]|\s+(?=然后|后来|随后|转而|改去)/gu)]
-    .map((match) => match.index + match[0].length)
-    .filter((cut) => usable(evidence.slice(0, cut)) && usable(evidence.slice(cut)) &&
-      evidence.slice(0, cut).trim().length >= 4 && evidence.slice(cut).trim().length >= 4)
-    .sort((a, b) => Math.abs(a - midpoint) - Math.abs(b - midpoint));
-  const cut = cuts.find((index) => /^(?:然后|后来|随后|转而|改去|辞职|奔赴|回到|再从)/u.test(evidence.slice(index).trim()))
-    ?? cuts.find((index) => /[。！？!?]/u.test(evidence[index - 1]) && Math.abs(index - midpoint) <= midpoint / 2)
-    ?? cuts[0];
-  // 一句紧凑的原话可以同时证明两端，保留完整改道叙述。
-  return cut === undefined ? [evidence, evidence] : [evidence.slice(0, cut).trim(), evidence.slice(cut).trim()];
+function transitionQuote(excerpt, candidate, minimum = 4) {
+  if (!usable(candidate)) return null;
+  const aligned = alignEvidence(excerpt, candidate, { minimum, maxLength: MAX_TRANSITION_QUOTE_LENGTH });
+  if (aligned?.score !== 1) return null;
+  const whole = expandToSentence(excerpt, aligned.text, aligned.span.start);
+  return whole && [...whole.quote].length <= MAX_TRANSITION_QUOTE_LENGTH &&
+    verifiedQuote(excerpt, whole.quote, minimum) === whole.quote ? whole.quote : null;
 }
 
-export function verifyDualTransition(rawTransition, rawExcerpt, outline) {
+export function verifyDualTransition(rawTransition, rawExcerpt, outline, { minimumEvidence = 4 } = {}) {
   const from = resolvePath(rawTransition?.from, outline);
   const to = resolvePath(rawTransition?.to, outline);
   const summary = plainExcerpt(rawTransition?.summary).slice(0, 60);
   if (!from || !to || from === to || !usable(summary)) return null;
 
-  const evidence = align(rawExcerpt, rawTransition.evidence);
+  const excerpt = plainExcerpt(rawExcerpt);
+  const evidence = transitionQuote(excerpt, rawTransition.evidence, minimumEvidence);
   if (rawTransition.from_evidence != null || rawTransition.to_evidence != null) {
-    const fromEvidence = align(rawExcerpt, rawTransition.from_evidence);
-    const toEvidence = align(rawExcerpt, rawTransition.to_evidence);
+    const fromEvidence = transitionQuote(excerpt, rawTransition.from_evidence);
+    const toEvidence = transitionQuote(excerpt, rawTransition.to_evidence);
     if (!fromEvidence || !toEvidence) return null;
-    return { from, to, summary, evidence: evidence ?? toEvidence, from_evidence: fromEvidence, to_evidence: toEvidence };
+    return { from, to, summary, evidence, from_evidence: fromEvidence, to_evidence: toEvidence };
   }
   if (!evidence) return null;
-  const [fromEvidence, toEvidence] = splitLegacyEvidence(evidence);
-  return { from, to, summary, evidence, from_evidence: fromEvidence, to_evidence: toEvidence };
+  return { from, to, summary, evidence, from_evidence: null, to_evidence: null };
 }
 
 export function inferOutcome(card) {
@@ -265,7 +263,14 @@ function buildEdges(conditions, factors, cards) {
   return [...conditionEdges, ...factorEdges, ...outcomeEdges];
 }
 
-function assembleGraph({ outline, cards, rawGraph = null, sourcesById = null, tags = [] }, expanding) {
+export function carryTransitionSources(fromCards, toCards) {
+  const sources = transitionSources.get(fromCards);
+  if (sources) transitionSources.set(toCards, sources);
+  return toCards;
+}
+
+function assembleGraph({ outline, cards, rawGraph = null, sourcesById = null, tags = [] }, expanding,
+  knownTransitionSources = transitionSources.get(cards)) {
   const conditions = collectConditions(outline, rawGraph, tags);
   const excerpts = new Map(cards.map(({ id }) => {
     const source = sourcesById instanceof Map ? sourcesById.get(id) : sourcesById?.[id];
@@ -279,19 +284,21 @@ function assembleGraph({ outline, cards, rawGraph = null, sourcesById = null, ta
     const query = [outline.paths?.[pathBias]?.name ?? outline.title, label, "亲身经历"].filter(Boolean).join(" ");
     return { id, label, cardIds, pathBias, expandQuery: usable(expandQuery) ? expandQuery : query };
   });
+  const verifiedSources = new Map();
   const enriched = cards.map((card) => {
     const excerpt = excerpts.get(card.id);
-    // 增量请求可能只携带新卡的来源，沿用旧卡上已核验的双端切片。
-    const transition = verifyDualTransition(card.transition, excerpt ?? card.text, outline) ??
-      (!excerpt && card.transition?.from_evidence && hasTransitionProof(card.transition) ? card.transition : null);
+    const transitionSource = excerpt ?? knownTransitionSources?.get(card.id);
+    const transition = verifyDualTransition(card.transition, transitionSource ?? card.text, outline);
+    if (transition && transitionSource) verifiedSources.set(card.id, transitionSource);
     const outcome = inferOutcome({ ...card, transition });
     return { ...card, transition, outcome, conditions: enrichConditions(card, conditions, excerpt),
       factors: selected.filter(({ members }) => members.has(card.id)).map(({ id, label, members }) => ({
         id, label, evidence: members.get(card.id)
       })) };
   });
-  return { graph: { conditions, factors, outcomes: OUTCOMES, edges: buildEdges(conditions, factors, enriched) },
-    cards: pairCounterExamples(enriched, conditions) };
+  const paired = pairCounterExamples(enriched, conditions);
+  if (verifiedSources.size) transitionSources.set(paired, verifiedSources);
+  return { graph: { conditions, factors, outcomes: OUTCOMES, edges: buildEdges(conditions, factors, enriched) }, cards: paired };
 }
 
 export function buildGraph(input) {
@@ -307,5 +314,9 @@ export function mergeGraphPatch({ outline, existingCards, addedCards, existingGr
     byId.set(card.id, card);
     addedCardIds.push(card.id);
   }
-  return { ...assembleGraph({ outline, cards: [...byId.values()], rawGraph: existingGraph, sourcesById, tags }, true), addedCardIds };
+  return {
+    ...assembleGraph({ outline, cards: [...byId.values()], rawGraph: existingGraph, sourcesById, tags },
+      true, transitionSources.get(existingCards)),
+    addedCardIds
+  };
 }

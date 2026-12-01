@@ -360,6 +360,15 @@ async function checkPreparedCards(prepared, rawSnapshots) {
         sec.failures.push(`路口 ${preset.id} 卡片 ${card.id} 缓存缺少模型关注点，卡片关注点应为空`);
       }
       const { evidence, from_evidence, to_evidence } = card.transition ?? {};
+      if (card.transition) {
+        const paired = typeof from_evidence === "string" && typeof to_evidence === "string";
+        const single = from_evidence === null && to_evidence === null && typeof evidence === "string";
+        if ((!paired && !single) || [evidence, from_evidence, to_evidence].some((quote) =>
+          quote !== null && (typeof quote !== "string" || [...quote].length > 240 || !sentenceAligned(excerpt, quote))
+        )) {
+          sec.failures.push(`路口 ${preset.id} 卡片 ${card.id} 的改道证据未按整句核对`);
+        }
+      }
       const displayedQuotes = [
         card.text, card.contextBefore, card.contextAfter, card.event?.quote, card.later?.quote,
         evidence, from_evidence, to_evidence,
@@ -411,9 +420,15 @@ async function checkPreparedCards(prepared, rawSnapshots) {
       }
     }
 
+    const cardsById = new Map(result.cards.map((card) => [card.id, card]));
     for (const { card, evidence, from_evidence, to_evidence } of result.map.transitions) {
       if ([evidence, from_evidence, to_evidence].some((quote) => QUOTE_SEPARATOR.test(quote))) {
         sec.failures.push(`路口 ${preset.id} 地图改道 ${card} 的上屏引文包含分隔线`);
+      }
+      const transition = cardsById.get(card)?.transition;
+      if (!transition || evidence !== transition.evidence || from_evidence !== transition.from_evidence ||
+          to_evidence !== transition.to_evidence) {
+        sec.failures.push(`路口 ${preset.id} 地图改道 ${card} 未使用卡片已核对的证据`);
       }
     }
 

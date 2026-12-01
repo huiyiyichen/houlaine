@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { sentenceAligned as referenceSentenceAligned } from "../scripts/dev/tree-spec-phd.mjs";
-import { buildGraph, inferOutcome, mergeGraphPatch, OUTCOMES, verifyDualTransition } from "./graph.js";
+import { buildGraph, carryTransitionSources, inferOutcome, mergeGraphPatch, OUTCOMES, verifyDualTransition } from "./graph.js";
 import { assembleJourney } from "./journey.js";
 import { loadPrepared } from "./prepared.js";
 import { presets, stageNames } from "./presets.js";
@@ -106,7 +106,7 @@ test("buildGraph 构建四层拓扑，核验卡片证据并按相似度配对反
   assert.equal(buildGraph({ outline, cards: cards.slice(0, 1) }).cards[0].counterExampleId, null);
 });
 
-test("verifyDualTransition 分别对齐两端并兼容旧单段改道切片", () => {
+test("verifyDualTransition 将双端各自扩句，旧单段证据不拆成双端", () => {
   const from = "我在<em>上海</em>做了四年软件开发，";
   const to = "后来辞职回老家成了中学老师。";
   const excerpt = `毕业时工作并不好找。 ${from}${to} 我在学校带了三届毕业班。`;
@@ -115,16 +115,12 @@ test("verifyDualTransition 分别对齐两端并兼容旧单段改道切片", ()
     ...raw, from_evidence: "我在上海做了四年软件开发", to_evidence: to
   }, excerpt, outline);
   const legacy = verifyDualTransition({ ...raw, evidence: from + to }, excerpt, outline);
-  for (const fitted of [explicit, legacy]) {
-    assert.equal(fitted.from, "a");
-    assert.equal(fitted.to, "b");
-    assert.equal(fitted.from_evidence.replace(/，$/u, ""), "我在上海做了四年软件开发");
-    assert.equal(fitted.to_evidence, to);
-    for (const key of ["from_evidence", "to_evidence", "evidence"]) {
-      assert.equal(verifiedQuote(excerpt, fitted[key], 4), fitted[key]);
-    }
-  }
-  assert.equal(legacy.evidence, plainExcerpt(from + to));
+  const whole = plainExcerpt(from + to);
+  const expected = { from: "a", to: "b", summary: raw.summary };
+  assert.deepEqual(explicit, { ...expected, evidence: null, from_evidence: whole, to_evidence: whole });
+  assert.deepEqual(legacy, { ...expected, evidence: whole, from_evidence: null, to_evidence: null });
+  assert.ok(sentenceAligned(plainExcerpt(excerpt), whole));
+  assert.equal(verifiedQuote(excerpt, whole, 4), whole);
   assert.equal(verifyDualTransition({
     ...raw, evidence: from + to, from_evidence: from, to_evidence: "搬到冰岛以后我成为火山向导。"
   }, excerpt, outline), null);
@@ -132,6 +128,9 @@ test("verifyDualTransition 分别对齐两端并兼容旧单段改道切片", ()
     ...raw, from_evidence: "我在上海做了四年的软件开发，", to_evidence: to
   }, excerpt, outline), null);
   assert.equal(verifyDualTransition({ ...raw, to: raw.from, evidence: from + to }, excerpt, outline), null);
+  const long = "我在上海做了四年软件开发，" + "甲".repeat(240) + "。" + to;
+  assert.equal(verifyDualTransition({ ...raw, from_evidence: "我在上海做了四年软件开发", to_evidence: to }, long, outline), null);
+  assert.equal(verifyDualTransition({ ...raw, evidence: "我在上海做了四年软件开发" }, long, outline), null);
 });
 
 test("旧图谱条件和变数丢弃删掉否定词后才找到的次优证据", () => {
@@ -159,6 +158,54 @@ test("旧图谱条件和变数丢弃删掉否定词后才找到的次优证据",
   assert.equal(result.conditions.cond_后悔, undefined);
   assert.equal(result.factors.find(({ id }) => id === "fac_advisor_trust"), undefined);
   assert.deepEqual(result.conditions.cond_论文, { weight: 0.82, evidence: text.slice(0, -1) });
+});
+
+test("旧图谱拒绝在否定句的空白处结束的条件原话", () => {
+  const text = "我读博第二年开始跟同组师兄一起写论文，当时每周要交一篇阅读笔记。";
+  const evidence = "我对选导师这件事并没有";
+  const source = text + evidence + " 后悔过，后来又向学弟推荐了这位老师。";
+  const input = card("lab", "a", 1, text, [], {
+    conditions: { cond_导师: { weight: 0.97, evidence } }
+  });
+  const customOutline = { ...outline, questions: [{ options: [{ label: "导师", tag: "导师" }] }] };
+  const { cards: [result] } = buildGraph({
+    outline: customOutline, cards: [input], sourcesById: new Map([[input.id, source]])
+  });
+  assert.equal(result.conditions.cond_导师, undefined);
+});
+
+test("改道探针的否定句不能被切成肯定证据", () => {
+  const unsafe = "我并不---真心信任这位导师，组里很多事情他都交给师兄师姐拿主意。";
+  const denial = "我并没有真的搬回老家，还是留在上海做原来的工作。";
+  const raw = { from: "a", to: "b", summary: "从上海搬回老家",
+    from_evidence: "信任这位导师，组里很多事情他都交给师兄师姐拿主意", to_evidence: "搬回老家，" };
+  assert.equal(verifyDualTransition(raw, unsafe + denial, outline), null);
+  const unseparated = "我原本一直留在上海工作，平时下班还要赶地铁回住处。";
+  assert.deepEqual(verifyDualTransition({ ...raw, from_evidence: "一直留在上海工作" }, unseparated + denial, outline), {
+    from: "a", to: "b", summary: "从上海搬回老家", evidence: null,
+    from_evidence: unseparated, to_evidence: denial
+  });
+});
+
+test("已核对改道跨两次增量合并仍使用卡片原摘要", async () => {
+  const { prepared } = await loadPrepared();
+  for (const preset of presets) {
+    const journey = prepared.get(preset.id);
+    const expected = journey.cards.filter(({ transition }) => transition).map(({ id, transition }) => [id, transition]);
+    assert.ok(expected.length > 0);
+    let cards = carryTransitionSources(journey.cards, structuredClone(journey.cards));
+    let graph = journey.graph;
+    for (const id of ["new1", "new2"]) {
+      const text = "我换了新的住处，现在每天走路去上班，晚上经常在家自己做饭。";
+      const patched = mergeGraphPatch({
+        outline: preset, existingCards: cards, existingGraph: graph,
+        addedCards: [card(id, "a", 1, text, [])], sourcesById: new Map([[id, text]])
+      });
+      assert.deepEqual(patched.addedCardIds, [id]);
+      assert.deepEqual(patched.cards.filter(({ transition }) => transition).map(({ id, transition }) => [id, transition]), expected);
+      ({ cards, graph } = patched);
+    }
+  }
 });
 
 test("mergeGraphPatch 稳定去重、保留原节点并长出一组可达的新边", async () => {
@@ -259,13 +306,20 @@ test("loadPrepared 从三个真实快照补齐拓扑和物理上下文，保留�
       for (const { evidence } of [...Object.values(item.conditions), ...item.factors]) {
         assert.equal(verifiedQuote(excerpt, evidence, 4), evidence);
       }
-      if (baseline.cards[index].transition) {
-        assert.equal(item.transition.evidence, baseline.cards[index].transition.evidence);
-        for (const key of ["from_evidence", "to_evidence"]) {
-          assert.equal(typeof item.transition[key], "string");
-          assert.equal(verifiedQuote(excerpt, item.transition[key], 4), item.transition[key]);
-        }
+      assert.deepEqual(item.transition ?? null, baseline.cards[index].transition ?? null);
+      if (!item.transition) continue;
+      const { evidence, from_evidence, to_evidence } = item.transition;
+      assert.ok((from_evidence && to_evidence) || (from_evidence === null && to_evidence === null && evidence));
+      for (const quote of [evidence, from_evidence, to_evidence].filter(Boolean)) {
+        assert.equal(verifiedQuote(excerpt, quote, 4), quote);
+        assert.ok(sentenceAligned(excerpt, quote), item.id);
+        assert.ok([...quote].length <= 240, item.id);
       }
+    }
+    for (const { card, evidence, from_evidence, to_evidence } of prepared.get(preset.id).map.transitions) {
+      const transition = loaded.find(({ id }) => id === card)?.transition;
+      assert.deepEqual([evidence, from_evidence, to_evidence],
+        [transition?.evidence, transition?.from_evidence, transition?.to_evidence]);
     }
   }
 });
