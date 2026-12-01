@@ -1,16 +1,31 @@
+import { AI_ROLE_NAMES, SELF_VOICE_PROBLEMS } from "./ai-roles.js";
 import { plainExcerpt, sentenceAligned } from "./verify.js";
+
+const PAGE_REF_PREFIX =
+  "(?:页面上的?|图上的?|卡片[上里]的?|卡[上里]的?|本页的?|页上的?|这里的?|上面的?|前面的?|他们|她们)[这那]?";
+const CROWD_TAIL =
+  "(?:人|生|博士|硕士|员工|从业者|工程师|程序员|同学|同行|师兄|师姐|者)";
+const PROPORTION_PAUSE =
+  "[,，、:：—–―-]{0,2}(?:就|都|才|只|大概|大约|差不多|至少|起码|将近|超过|不到|不足|多达|高达|近|约|往往|通常|一般|会|能){0,2}有?";
+const PROPORTION_NUMERATOR =
+  "(?:(?:好?几|\\d{1,6}|[一二两三四五六七八九十百千万]{1,6})(?:个|位|名|人)|一半)";
 
 export const statistical = new RegExp(
   "%|％|百分之|多数|大部分|大多数|绝大多数|大多|一大半|一半以上|过半|半数|" +
   "[二三四五六七八九十\\d]{1,8}分之[一二两三四五六七八九十\\d]{1,8}|" +
   "大概率|概率|比例|占比|普遍|平均(?!分[给配到担摊])|均值|十有八九|胜率|成功率|更容易成功|是常态|几成|" +
   "(?:\\d{1,4}|[一二两三四五六七八九十]{1,4})成(?!(?:绩|长|功|为|员|果|熟|本|家|年|都|立|就|品|分|语|交))|" +
-  "(?:(?<![这那\\d一二两三四五六七八九十百千万])(?:\\d{1,6}|[一二两三四五六七八九十百千万]{1,6})" +
-  "(?:[个位名][^。！？!?…；;，,：:里中]{0,10}(?:人|博士生?|硕士生?|研究生|学生|毕业生|考生|员工|从业者|工程师|程序员|同学|同行|师兄|师姐|者)|人|[个位名])(?:里面|当中|之中|里|中)|" +
-  "每(?:\\d{1,6}|[一二两三四五六七八九十百千万]{1,6})" +
-  "(?:[个位名][^。！？!?…；;，,：:里中]{0,10}(?:人|博士生?|硕士生?|研究生|学生|毕业生|考生|员工|从业者|工程师|程序员|同学|同行|师兄|师姐|者)|人|[个位名])(?:里面|当中|之中|里|中)?)" +
-  "[,，、]?(?:就|都|才|只|大概|大约|差不多|至少|起码|将近|超过|不到|不足|多达|高达|近|约|往往|通常|一般|会|能){0,2}有?" +
-  "(?:(?:好?几|\\d{1,6}|[一二两三四五六七八九十百千万]{1,6})(?:个|位|名|人)|一半)",
+  "(?:" +
+    "每(?:\\d{1,6}|[一二两三四五六七八九十百千万]{1,6})" +
+    `(?:[个位名][^。！？!?…；;，,：:里中]{0,10}${CROWD_TAIL}|人|[个位名])(?:里面|当中|之中|里|中)?|` +
+    `(?<![\\d一二两三四五六七八九十百千万])(?<!${PAGE_REF_PREFIX})(?<!这)[二两三四五2-5]位` +
+    `(?:[^。！？!?…；;，,：:里中]{0,10}${CROWD_TAIL})?(?:里面|当中|之中|里|中)|` +
+    `(?<![\\d一二两三四五六七八九十百千万])(?<!${PAGE_REF_PREFIX})` +
+    `(?:(?:\\d{1,6}|[一二两三四五六七八九十百千万]{1,6})(?:[个名][^。！？!?…；;，,：:里中]{0,10}${CROWD_TAIL}|人|[个名])|` +
+    `(?![二两三四五2-5]位)(?:\\d{1,6}|[一二两三四五六七八九十百千万]{1,6})位(?:[^。！？!?…；;，,：:里中]{0,10}${CROWD_TAIL})?)(?:里面|当中|之中|里|中)` +
+  ")" +
+  PROPORTION_PAUSE +
+  PROPORTION_NUMERATOR,
   "u"
 );
 
@@ -85,229 +100,233 @@ function narratorText(text, quotes) {
 }
 
 const CLAUSE_BREAK = /[。！？!?…；;，,：:]/u;
+const ESCAPE_REGEX_RE = /[.*+?^${}()|[\]\\]/gu;
+const escapeRegex = (value) => value.replace(ESCAPE_REGEX_RE, "\\$&");
 
-const STANDALONE_IDENTITY_RE =
-  /(?:^|[。！？!?…；;，,：:])(?:(?:作为|身为)(?:一个|一名|一位|个|名)?[^。！？!?…；;，,：:]{0,10}(?:过来人|亲历者|前辈|老博士|在读博士|博士生?|硕士生?|研究生|毕业生|工程师|程序员|从业者|打工人|师兄|师姐|学长|学姐)|以(?:过来人|亲历者)的?(?:身份|经验|视角|立场))/u;
+const IDENTITY_CLAIM_RE =
+  /(?:^|[。！？!?…；;，,：:])(?:(?:作为|身为)(?:一个|一名|一位|个|名|半个)?[^。！？!?…；;，,：:]{0,10}(?:过来人|亲历者)|以(?:一个|一名|一位|个|名)?(?:过来人|亲历者)的?(?:身份|经验|角度|视角|立场))/u;
 
 const THIRD_PERSON_BEFORE_BENREN =
   /(?:他|她|它|你|您|其|对方|作者|答主|博主|楼主|当事人|过来人|亲历者|提问者|受访者|导师|老师|教授|老板|领导|主管|上司|经理|同事|同学|室友|朋友|闺蜜|师兄|师姐|师弟|师妹|学长|学姐|前辈|同行|家人|父母|爸妈|爸爸|妈妈|父亲|母亲|对象|伴侣|配偶|丈夫|妻子|老公|老婆|男友|女友|博士生?|硕士生?|研究生|本科生|学生|实习生|员工|打工人|工程师|程序员|负责人|面试官|候选人|院长|主任|医生|律师|用户|网友|知友|这位|那位|这个人|那个人|这人|那人|此人|某人)$/u;
 
-const HARD_LIFE_TIME_RE =
-  /当年|当时|那会儿|那会|那时|那时候|那阵子?|那年|那几年|那段时间|那半年|以前|从前|早年|早些年|早先|当初|头几年|前几年|前两年|前年|去年|大前年|年轻时|初入职场|(?:[一二两三四五六七八九十百半几多\d]{1,3}年|[一二两三四五六七八九十半几\d]{1,2}个月)前|(?:研[一二三]|博[一二三四五六]|(?:大[一二三四]|高[一二三]|初[一二三])(?![点些半圈截步号码级档倍头岁堆批片把块段个层筹]))|(?:博士|硕士|研究生|本科|大学|上大学|读博|读研|考研|考公|工作|入职|入行|转行|创业|实习|上班|进厂)(?:第?[一二三四五六七八九十\d]{1,2}年|期间|那几年|那会儿|那时|那阵|的时候|时|前后|以后|之后|以来|初期|前期|中期|后期)|(?:毕业|入职|离职|辞职|退学|休学|延毕|转行|换工作|跳槽|进厂|进组|出国|留学|回国|上岸|考上|落榜|失利|结婚|生娃|买房)(?:那年|当年|前|后|以后|之后|时|的时候|没多久|不久|第一年|头一年)|(?:在读|在校|在职|实习|备考|二战|三战|空窗|gap|间隔年)(?:期间|那会儿|那时|时|的时候|那年)|(?:19|20)\d{2}年/iu;
-
-const TIME_MARKER_RE = new RegExp(
-  HARD_LIFE_TIME_RE.source +
-  "|之前|后来|之后|此后|随后|曾经|曾(?!经)|起初|一开始|最初|前阵子|前段时间|上个月|上半年|上学期|上份工作|上一份工作|前一份工作|" +
-  "刚刚?(?:毕业|入职|辞职|离职|进组|进厂|转行|退学|考上|上岸|工作|读博|读研|开学|入学|换|起步|开始|来|去|到|出国|回国)|" +
-  "(?:这|那)(?:几|两|三|四|五)年",
-  "iu"
-);
+const CHINESE_NAME_BEFORE_BENREN =
+  /(?:^|[。！？!?…；;，,：:和跟与找问看听像提举说让给把被对])[赵钱孙李周吴郑王冯陈卫蒋沈韩杨朱秦许吕施张孔曹华金魏陶姜戚谢邹喻章苏潘葛范彭郎鲁韦昌苗凤俞袁柳史唐薛雷贺倪汤罗郝傅齐康伍余孟黄萧尹姚邵湛汪祁毛狄米贝臧戴宋茅庞熊纪屈项董梁杜阮蓝席季贾娄江童颜郭梅盛林刁钟徐邱骆夏蔡田樊胡凌霍虞柯卢裘缪宗丁宣邓郁杭洪石崔龚邢裴陆荣荀惠甄曲芮储靳松井段富巫焦巴牧谷侯蓬班仰仲伊宫宁仇栾甘厉戎武符刘詹龙叶司黎薄宿怀蒲索赖卓蔺屠蒙乔胥苍闻党翟谭贡劳姬申扶堵冉宰桑桂濮牛边燕浦温庄晏柴瞿阎艾鱼古易廖庾居衡耿弘匡寇欧蔚越隆巩聂晁敖辛阚饶鞠巢荆游竺桓](?:(?![一二两三四五六七八九十年月日时分秒上下前后内外里中间的了是在有不也还就都又很最更才只并没未别无非经曾来去过着得地到给让把被从对向于为以凭靠按依照据由连多少其况竟然则且乎否如若即便虽既仍尚暂刚渐逐颇甚极挺特蛮])\p{Script=Han}){1,2}$/u;
 
 const ZIWO_TIME_HEAD_RE =
   /^(?:当年|当时|那会儿|那会|那时|那时候|那阵子?|那年|之前|以前|后来|曾经|去年|前年|今年|刚|研[一二三]|博[一二三四五六]|大[一二三四]|高三|(?:毕业|入职|离职|辞职|退学|工作|读博|读研|考研|实习|在读|在校|在职)(?:时|的时候|期间|后|以后|之后|那年|前))/u;
 
-const ADVERB_PREFIX_RE =
-  /^(?:老实说|坦白说|说实话|说白了|客观来说|客观地?|总体上?|整体上?|大体上?|基本上?|相对来说|原则上|接下来|反过来|暂时还|目前还|现在还|暂时不|目前不|不打算|不准备|不愿意|不怎么|不一定|不敢|不想|不能|不会|不可|不可以|不太|没法|无法|难以|很难|并未|未必|并不|并非|仍然|依然|还是|一直|倒也|倒是|也就|只是|仅仅|其实|确实|的确|实在|真的|非常|比较|相对|更加|主要|优先|重点|暂时|目前|现在|眼下|之前|刚才|刚刚|前面|上面|个人|这边|这里|想要|想先|必须|需要|打算|准备|愿意|宁愿|宁可|能够|可以|没有|试着|尝试|不妨|一起|稍微|顺便|顺手|特地|专门|大概|大致|完全|彻底|充分|强烈|真心|当然|自然|从来|向来|一向|同样|一样|根本|压根|绝对|坚决|尽量|尽可能|姑且|暂且|权且|反而|直接|干脆|明确|简单|也|还|仍|倒|就|只|仅|先|再|又|才|并|真|很|挺|更|最|想|得|要|会|能|敢|不|没|未|来)/u;
+const ENGLISH_FIRST_PERSON_RE =
+  /(?<![a-z0-9_/\\-])(?:i|we)(?:\s+[a-z]|[’'](?:m|ve|re|ll|d)\b)/iu;
 
-const PERSONAL_ADVERBIAL_CONTENT_RE =
-  /当年|当时|那会儿|那时|那年|去年|前年|以前|毕业|读博|读研|考研|考公|实习|上班|工作|进厂|车企|大厂|国企|外企|私企|高校|实验室|课题组|公司|单位|学校|家里|厂里|研究所|退学|辞职|离职|转行|创业|跳槽|延毕/u;
+const ROLE_ADVERB_RE =
+  /^(?:也|还|就|又|都|倒|其实|确实|的确|自己|本人|以前|之前|曾经|曾|刚刚|刚|后来|现在|原来|一直|差点|几乎|甚至|最后|最终|直接|干脆|亲身|亲自|同样|一样|天天|经常|总是|每天)/u;
 
-const BLOCKED_ASK_RE =
-  /^问(?:完|过|了|(?:一下|一问|问)?(?:我?的)?(?:导师|老师|教授|师兄|师姐|师弟|师妹|学长|学姐|同事|同学|领导|老板|主管|爸妈|父母|家里|家人|朋友|对象|前辈|hr|面试官))/iu;
+const ROLE_BETWEEN_RE = /^在[^。！？!?…；;，,：:]{1,16}?之间/u;
 
-const AI_STANCE_NOUN_RE =
-  /^的(?:看法|理由|判断|建议|问题|结论|担心|顾虑|观点|立场|倾向|偏向|观察|理解|提醒|想法|意思|疑问|追问|态度|思路|角度|分析|归纳|总结|重点|关注点|出发点|核心|保留意见)/u;
+const ROLE_PREP_ADVERBIAL_RE =
+  /^(?:在|从|按|照|就|对|对于|关于|基于|结合|顺着|针对)[^。！？!?…；;，,：:]{1,12}?(?:身上|里面|外面|当中|之中|之间|这边|那边|来看|看来|来说|来讲|而言|里|中|上|内|外)/u;
 
-const AI_STANCE_PREDICATE_RE =
-  /^(?:认为|觉得|感觉|判断|认定|确信|相信|倾向|偏向|支持|赞成|赞同|认同|同意|认可|接受(?![过了])|承认|否认|反对|质疑|怀疑|保留意见|持保留|持中立|持开放|看好|看重|关注|关心|在意|重视|理解|明白|懂得|知道|清楚|了解|意识到|担心|顾虑|怕你|好奇|疑惑|考虑|猜测?|估计|推测|假设|不确定|拿不准|分不出|说不准|说不好|不好说|不敢说|保证|打(?:这个)?包票|下定论|下结论|做决定|替(?:你|您)|帮(?:你|您|大家)|给(?:你|您|大家|一个|个|出|的|一点)|为(?:你|您)|说|直说|先说|再说|多说|补说|接着说|顺着说|强调|补充|提醒|提示|指出|说明|解释|澄清|回答|回应|回复|总结|归纳|概括|梳理|整理|汇总|摘录|盘点|捋(?:一捋|一下)?|拆解|拆开|分开|对比|比较|对照|分析|复盘|展开|列举|列一下|盘一下|理一下|提(?:一句|一提|一下|出|过|到)|补一句|加一句|插一句|聊(?:一句|聊|一下|一聊|到)|说一句|谈(?:谈|一下|一谈|论|到)|讲(?:讲|一下|一讲|到)|引用|举个|举的|提供|带(?:你|您)|陪(?:你|您)|领(?:你|您)|注意到|留意到|观察到|发现|看(?!病|过病|不顺眼|透了)|翻了|翻到|翻看|读[了到](?:这|那|几|前面|上面|他们)|请问|追问|反问|确认|核实|请教|建议|推荐|劝你|鼓励你|主张|提议|倡导|呼吁|希望你|祝你|祝福|选(?![过了])|选择(?![过了])|挑(?:(?:出|了)(?:几|两|三|这|那|一)?(?:位|个|段|条)|(?![过了]))|站(?:在(?:你的|提问者的|客观|中立|第三方|旁观)|[^。！？!?…；;，,：:]{1,8}(?:这边|那边|一方))|(?:把|将)[^。！？!?…；;，,：:]{1,20}(?:分开|拆开|拆解|放一起|放在一起|对比|比较|对照|梳理|理一下|总结|列出来|摊开|讲清楚|说清楚)|(?:去|来)?(?:了解|查(?:一下|查)?|看看|核实|核对|确认)|做(?:个|一下)?(?:总结|对比|比较|梳理|归纳|分析|区分|拆解|说明|判断)|有(?:一个?|个|一点|点|几个|些|两句|一句)?(?:问题|疑问|疑惑|顾虑|担心|想法|看法|建议|提醒|补充|判断|观点|话想说|话要说|点想问|点想说|点提醒|点怀疑|点担心))/u;
+const ROLE_PLACE_ADVERBIAL_RE =
+  /^(?:在|从)(?:一家|一所|某个?|某家|这家|那家|本地|一线|二线|三四线|小城|县城|老家|家乡|海外|国外|国内|校内|校外|组内|组里|厂里|院里|系里|家里|外面)?[^。！？!?…；;，,：:]{0,8}?(?:车企|电池厂|制造厂|电子厂|工厂|互联网大厂|互联网公司|互联网|大厂|小厂|中厂|国企|央企|外企|美企|日企|德企|外资|私企|民企|高校|大学|学院|学校|实验室|课题组|教研室|研究所|研究院|院所|公司|企业|单位|部门|银行|医院|券商|律所|事业单位|机关|体制内|体制|厂里|厂|一线|老家|家乡|县城|小城|农村|城市|海外|国外|国内|北京|上海|广州|深圳|杭州|成都|南京|武汉|苏州|西安|重庆|天津|行业|职场|校园|基层|金融|教培|咨询|电商|芯片|新能源|制造业|房地产|传媒|快消)/u;
 
-const ALLOWED_ASK_RE =
-  /^问(?:一句|一问|问你|你|你们|一下|个问题|一个问题|这边|那边|读博这边|工作这边|[^。！？!?…；;，,：:]{1,8}(?:这边|那边|一方|那一方)|$|[。！？!?…；;，,：:])/u;
+const ROLE_GENERIC_LOC_RE =
+  /^(?:在|从)[^。！？!?…；;，,：:看读说提举问听帮给替劝选找想他她你您这那]{1,6}(?=(?:干(?:过|了)|工作(?:过|了)|实习(?:过|了)?|待(?:过|了)|呆(?:过|了)|混(?:过|了)|当(?:过|了)|读(?:过|了)(?:博|研|硕)|熬(?:过|了)|加班|摸爬滚打|打拼|辞(?:过|了)?职|离(?:过|了)?职|退(?:过|了)?学|转(?:过|了)?行|跳(?:过|了)?槽))/u;
 
-const LIFE_EXPERIENCE_RE = new RegExp(
-  // 1. 问（讲亲身去问人/问过）
-  "问(?:完|过|了|(?:一下|一问|问)?(?:我?的)?(?:导师|老师|教授|师兄|师姐|师弟|师妹|学长|学姐|同事|同学|领导|老板|主管|爸妈|父母|家里|家人|朋友|对象|前辈|hr|面试官))" +
-  // 2. 学业/考试
-  "|读(?:过|了|完|完了)?(?:[一二两三四五六七八九十\\d]{1,2}年)?(?:博|研|硕|博士|硕士|研究生|二硕|本科|大专)" +
-  "|读博|读研|考博|考研|考公|考编|保研|申博|申硕|申研|法考|教资|二战|三战|复读" +
-  "|考(?:了|过|上|进|到|试|完|砸|挂|崩)" +
-  "|退学|休学|辍学|肄业|延毕|延期毕业|毕(?:了|过)?业|入学|开学|开题|答辩|盲审|送审|挂科|转专业|跨考|调剂|落榜|上(?:了|过)?岸|进组|退组|留(?:校|组|任|下来)" +
-  "|换(?:过|了)?(?:[一二两三四五六七八九十几\\d]{1,2}[个份次任家所]|好几[个份家]|不少|很多)?(?:导师|课题|方向|组|专业|学校|实验室|工作|岗位|行业|公司|城市)" +
-  "|拿(?:到|了|过)?(?:[^。！？!?…；;，,：:]{0,4})(?:offer|录取|通知书|学位|毕业证|编制|年终奖|高薪|底薪|补贴|补助|津贴|工资|薪资|薪水|国奖|奖学金)" +
-  "|发(?:过|了|不出|不出来|完)?(?:[一二两三四五六七八九十几\\d]{1,2}篇|好几篇|不少|很多)?(?:论文|文章|sci|顶会|顶刊|核心|专利)" +
-  "|写(?:过|了|完|不出)?(?:论文|毕业论文|开题报告|简历|辞职信)|读完了?|写完了?|熬完了?|干完了?" +
-  // 3. 工作/职场/转行/去留
-  "|辞(?:了|过)?职|裸辞|离(?:了|过)?职|入(?:了|过)?职|转(?:了|过)?行|转码|跨(?:了|过)?行|跳(?:了|过)?槽|创(?:了|过)?业|失(?:了|过)?业|待业|被裁|裁员|被劝退|被优化|被开除|求职|找(?:了|过)?工作|面试(?:了|过)" +
-  "|投(?:了|过)[^。！？!?…；;，,：:]{0,6}(?:简历|稿|论文|期刊|大厂|公司|岗位)|面(?:了|过)[^。！？!?…；;，,：:]{0,6}(?:家|轮|场|次|试|大厂|公司)" +
-  "|被(?:拒(?:了|过)?|放养|卡(?:毕业|论文|盲审)|压榨|穿小鞋|拉去打杂|降薪|淘汰|辞退|调剂)" +
-  "|上(?:了|过)?班|打(?:了|过)?工|进(?:了|过)?(?:厂|大厂|国企|央企|外企|私企|高校|体制|体制内|研究所|研究院|银行|医院|券商|互联网|车企|电池厂|制造厂)" +
-  "|出(?:了|过)?国|留(?:了|过)?学|回(?:了|过)?(?:国|老家|家乡|小城|县城|三四线|学校|校园)" +
-  "|干(?:了|过)|做(?:过|了(?:[一二两三四五六七八九十几\\d]{1,2}年|很久|好久|不少|很多))|当(?:过|了)|(?:待|呆|混|飘)(?:过|了)|试过|就职|任职|供职|实习(?:了|过)?" +
-  "|在(?:车企|厂里|大厂|国企|央企|外企|私企|高校|实验室|课题组|公司|单位|银行|医院|研究所|体制内|一线|老家|海外|国外)(?:干|做|待|呆|混|工作|实习|上班|读|留|熬|卷)" +
-  "|(?:现在|目前|一直|以前|之前|当时|当年|曾经|后来)?在(?:一家|一所|某个?|某家)(?:车企|厂里|大厂|国企|央企|外企|私企|高校|实验室|课题组|公司|单位|银行|医院|研究所|体制内)" +
-  "|加(?:过|了)?班|熬(?:过|了|到|出来|下来|不住|不下)|熬夜|天天熬夜|通宵|摸爬滚打|打拼|奔波|折腾(?:了|过)|扛(?:过|了)|撑(?:过|了)" +
-  "|踩(?:过|了)(?:[^。！？!?…；;，,：:]{0,4})?坑|踩坑|吃(?:过|了)(?:[^。！？!?…；;，,：:]{0,4})?亏|吃亏" +
-  "|走(?:过|了)(?:[^。！？!?…；;，,：:]{0,6})?(?:路|弯路|过来)|走过来" +
-  "|(?:遇到|碰到|碰上|赶上|经历|体会|感受|见识)(?:过|了)|(?:后悔|遗憾|犹豫|纠结|挣扎|庆幸)(?:过|了)|迷茫(?:过|了)?|崩溃(?:过|了)?|焦虑(?:过|了)?|抑郁(?:过|了)?|煎熬(?:过|了)?" +
-  "|去(?:了(?!解)|过|上班|工作|打工|实习|创业|留学|出国|读研|读博|考公|考研|大厂|国企|外企|高校|研究所|厂里|老家)|离开(?:了|过)|搬(?:了|过|去|回|到)|买(?:了|过)?房|结(?:了|过)?婚|离(?:了|过)?婚|生(?:了|过)?娃|分(?:了|过)?手" +
-  "|选(?:了|过)(?:读博|工作|考研|考公|转行|这条路|那条路|回国|出国|大厂|国企|老家)",
-  "iu"
-);
+const ROLE_PAST_TIME_RE =
+  /^(?:在|从|到)?(?:当年|当时|那会儿|那会|那时|那时候|那阵子?|那年|那几年|那段时间|那半年|从前|早年|早些年|早先|当初|头几年|前几年|前两年|前年|去年|大前年|年轻时|初入职场|(?:[一二两三四五六七八九十百半几多\d]{1,3}年|[一二两三四五六七八九十半几\d]{1,2}个月)前|(?:19|20)\d{2}年|(?:研[一二三]|博[一二三四五六]|(?:大[一二三四]|高[一二三]|初[一二三])(?![点些半圈截步号码级档倍头岁堆批片把块段个层筹]))|(?:博士|硕士|研究生|本科|大学|上大学|读博|读研|考研|考公|工作|入职|入行|转行|创业|实习|上班|进厂|在读|在校|在职|备考|二战|三战|空窗|gap|间隔年)(?:第?[一二三四五六七八九十\d]{1,2}年|期间|那几年|那会儿|那时|那阵|的时候|时|前后|以后|之后|以来|初期|前期|中期|后期)|(?:毕业|入职|离职|辞职|退学|休学|延毕|转行|换工作|跳槽|进厂|进组|出国|留学|回国|上岸|考上|落榜|失利|结婚|生娃|买房)(?:那年|当年|前后|前|后|以后|之后|时|的时候|没多久|不久|第一年|头一年))/iu;
 
-const PERSONAL_CIRCLE_RE = new RegExp(
+const ROLE_EXPERIENCE_ACTION_RE = new RegExp(
   "^(?:" +
-    "(?:现在|目前|如今|这边|这里|以前|之前|原来|当年|当时|其实|自己|个人|也|还|都)?" +
-    "(?:(?:自己|个人|以前|之前|当时|原来|现任|前任|现在|目前)?的)?" +
-    "(?:导师|老师|导员|辅导员|教授|院长|师兄|师姐|师弟|师妹|学长|学姐|同学|室友|同门|同事|领导|老板|上司|主管|经理|下属|团队|组里|组内|课题组|实验室|教研室|学院|系里|公司|单位|部门|厂里|学校|母校|高校|专业|课题|项目|岗位|职业|事业|简历|offer|爸妈|父母|爸爸|妈妈|父亲|母亲|家里|家人|老家|家乡|对象|伴侣|配偶|老公|老婆|男友|女友|孩子|娃|亲戚|朋友|闺蜜|发小|身边|周围|论文|文章|成果|专利|成绩|绩点|分数|工资|薪资|薪水|收入|年薪|月薪|存款|房贷|车贷|补贴|津贴|补助|经验|经历|故事|教训|遭遇|处境|现状|人生|青春|日子|生活|家庭|背景|学历|出身|年纪|年龄)" +
-    "|(?:这届|那届|那一届|这一届|同届|班里?|宿舍|寝室|行业|圈子|一代|那批|这批)" +
-    "|(?:也|还|就|曾|曾经|刚|差点|直接|最后)?(?:和|跟|被|让|找)(?:我?的)?(?:导师|老师|老板|领导|主管|上司|同事|同学|师兄|师姐|师弟|师妹|爸妈|父母|家里|家人|对象|公司|单位|实验室|课题组)" +
+    "(?:在)?(?:准备|打算)?(?:读博|读研|读硕|考博|考研|考公|考编|保研|申博|申硕|申研|备考|复读|二战|三战|退学|辞职|裸辞|离职|转行|创业|出国|留学)" +
+    "|读(?:过|了|完|完了)?(?:[一二两三四五六七八九十\\d]{1,2}年)?(?:博|研|硕|博士|硕士|研究生|二硕|本科|大专)" +
+    "|考(?:过|了|上|进|到|完|砸|挂|崩)" +
+    "|退(?:过|了)?学|休(?:过|了)?学|辍(?:过|了)?学|肄业|延(?:过|了)?毕|延期毕业|毕(?:过|了)?业|没毕业|入(?:过|了)?学|开(?:过|了)?题|答辩(?:过|了)?|盲审(?:过|了)?|送审(?:过|了)?|挂(?:过|了)?科|转(?:过|了)?专业|跨考(?:过|了)?|调剂(?:过|了)?|落(?:过|了)?榜|上(?:过|了)?岸|没考上|没上岸|进(?:过|了)?组|退(?:过|了)?组|留(?:过|了)?校|留组" +
+    "|换(?:过|了)(?:[一二两三四五六七八九十几\\d]{1,2}[个份次任家所]|好几[个份家]|不少|很多)?(?:导师|课题|方向|组|专业|学校|实验室|工作|岗位|行业|公司|城市)" +
+    "|拿(?:到|了|过)(?:[^。！？!?…；;，,：:]{0,4})(?:offer|录取|通知书|学位|毕业证|编制|年终奖|高薪|底薪|补贴|补助|津贴|工资|薪资|薪水|国奖|奖学金)" +
+    "|发(?:过|了|不出|不出来|完)(?:[一二两三四五六七八九十几\\d]{1,2}篇|好几篇|不少|很多)?(?:论文|文章|sci|顶会|顶刊|核心|专利)" +
+    "|写(?:过|了|完|不出)(?:论文|毕业论文|开题报告|简历|辞职信)|读完了?|写完了?|熬完了?|干完了?" +
+    "|辞(?:过|了)?职|辞(?:过|了)(?:工作|掉工作)|离(?:过|了)?职|入(?:过|了)?职|转(?:过|了)?行|转码|跨(?:过|了)?行|跳(?:过|了)?槽|创(?:过|了)?业|失(?:过|了)?业|待业" +
+    "|被(?:裁(?:过|了|掉|员)?|劝退|优化|开除|辞退|拒(?:过|了)?|放养|卡(?:毕业|论文|盲审)|压榨|穿小鞋|降薪|淘汰|调剂)" +
+    "|求职(?:过|了)?|找(?:过|了)工作|面试(?:过|了)|投(?:过|了)[^。！？!?…；;，,：:]{0,6}(?:简历|稿|论文|期刊|大厂|公司|岗位)|面(?:过|了)[^。！？!?…；;，,：:]{0,6}(?:家|轮|场|次|试|大厂|公司)" +
+    "|工作(?:过|了)|上(?:过|了)?班|打(?:过|了)?工|实习(?:过|了)?|就职|任职|供职" +
+    "|进(?:过|了)(?:厂|大厂|国企|央企|外企|私企|高校|体制|体制内|研究所|研究院|银行|医院|券商|互联网|车企|电池厂|制造厂)" +
+    "|出(?:过|了)?国|留(?:过|了)?学|回(?:过|了)(?:国|老家|家乡|小城|县城|三四线|学校|校园)" +
+    "|干(?:过|了)|做(?!过(?:总结|对比|比较|梳理|归纳|分析|区分|拆解|说明|判断|整理|汇总))(?:过|了(?:[一二两三四五六七八九十几\\d]{1,2}年|很久|好久|不少|很多|研发|开发|算法|产品|运营|科研|实验|工程|项目))|当(?:过|了)|(?:待|呆|混|飘)(?:过|了)|试过" +
+    "|加(?:过|了)?班|熬(?:过|了|到|出来|下来|不住|不下)|熬夜|天天熬夜|通宵|摸爬滚打|打拼|奔波|折腾(?:过|了)|扛(?:过|了)|撑(?:过|了)" +
+    "|踩(?:过|了)(?:[^。！？!?…；;，,：:]{0,4})?坑|吃(?:过|了)(?:[^。！？!?…；;，,：:]{0,4})?亏|走(?:过|了)(?:[^。！？!?…；;，,：:]{0,6})?(?:路|弯路|过来)|走过来" +
+    "|(?:经历|体会|感受|见识)(?:过|了)|(?:遇到|碰到|碰上|赶上)(?:过|了)(?!这?(?:类|种|个)?(?:问题|提问))|(?:后悔|遗憾|迷茫|焦虑|崩溃|抑郁|挣扎|犹豫|纠结|煎熬|庆幸)(?:过|了)" +
+    "|去(?:了(?!解)|过)|离开(?:过|了)|搬(?:过|了|去|回|到)|买(?:过|了)房|结(?:过|了)婚|离(?:过|了)婚|生(?:过|了)娃|分(?:过|了)手" +
+    "|选(?:过|了)(?:读博|退学|辞职|裸辞|转行|考研|考公|延毕|出国|留学|回国|进厂|回老家)" +
+    "|问(?:完|过|了)?(?:自己)?(?:的)?(?:导师|老师|教授|师兄|师姐|师弟|师妹|同事|领导|老板|主管|爸妈|父母|家里|家人|对象|hr|面试官)" +
   ")",
   "iu"
 );
 
-const IDENTITY_CLAIM_AFTER_RE =
-  /^(?:也|就|本来|原本|一直|以前|之前|现在|目前|曾经|当年|当时|其实|确实|本身|自己|倒|还|曾){0,3}(?:(?:是|算|算是|属于)(?:一个|一名|一位|个|名)?[^。！？!?…；;，,：:]{0,14}(?:过来人|亲历者|过来的|走过来的|博士生?|硕士生?|研究生|本科生|应届生|往届生|在读生|毕业生|留学生|海归|校友|师兄|师姐|学长|学姐|前辈|同行|从业者|工程师|程序员|研发|开发|算法|产品经理|运营|教师|老师|医生|律师|公务员|体制内|打工人|员工|高管|创业者|老板|自由职业|转行过来的|出来读博的|出来工作的|退学出来的|读博出身|工科出身|文科出身|科班出身|双非|985|211|土博|青椒|博后|博士后|做(?:算法|研发|开发|后端|前端|测试|运维|产品|运营|财务|法务|销售|咨询|科研|实验|工程|设计|教研|行政|人事|人力)的)|来自(?:双非|985|211|普通|小城|县城|农村|车企|大厂|国企|外企|高校|企业|一线|基层))/u;
+const ROLE_IDENTITY_RE =
+  /^(?:(?:是|算|算是|属于)(?:一个|一名|一位|个|名|半个)?[^。！？!?…；;，,：:]{0,16}(?:过来人|亲历者|过来的|走过来的|出来的|出来读博的|出来工作的|退学出来的|博士生?|硕士生?|研究生|本科生|应届生|往届生|在读生|毕业生|留学生|海归|校友|师兄|师姐|学长|学姐|前辈|同行|从业者|工程师|程序员|研发|开发|算法|产品经理|运营|教师|老师|医生|律师|公务员|体制内|打工人|员工|高管|创业者|老板|自由职业|读博出身|工科出身|文科出身|科班出身|双非|985|211|土博|青椒|博后|博士后|做(?:算法|研发|开发|后端|前端|测试|运维|产品|运营|财务|法务|销售|咨询|科研|实验|工程|设计|教研|行政|人事|人力)的|(?:读过博|读博|读过研|退过学|转过行|进过厂|考过研|考过公|延过毕|辞过职|干过这行|走过这条路|走过弯路|熬过来|过来)的人)|来自(?:双非|985|211|普通|小城|县城|农村|车企|大厂|国企|外企|高校|企业|一线|基层)|(?:作为|身为)(?:一个|一名|一位|个|名|半个)?[^。！？!?…；;，,：:]{0,10}(?:过来人|亲历者|博士生?|硕士生?|研究生|毕业生|工程师|程序员|从业者|打工人)|以(?:一个|一名|一位|个|名)?(?:过来人|亲历者)的?(?:身份|经验|角度|视角|立场))/u;
 
-const PERSONAL_EXAMPLE_RE =
-  /(?:拿(?:我|我自己|我们)(?:来说|来讲|做例子|举例子|当例子)|以(?:我|我自己|我们)(?:为例|的?(?:亲身|个人)?(?:经验|经历|故事|教训))|(?:凭|靠|按|照|从|用|就)(?:我|我自己|我们)的?(?:亲身|个人)?(?:经验|经历|故事|教训|切身))/u;
+const ROLE_PERSONAL_CIRCLE_RE = new RegExp(
+  "^(?:" +
+    "的(?:亲身|个人|以前|之前|当年|当时|原来|现任|前任)?" +
+    "(?:导师|老师|导员|辅导员|教授|院长|师兄|师姐|师弟|师妹|学长|学姐|同学|室友|同门|同事|领导|老板|上司|主管|经理|下属|团队|组里|组内|课题组|实验室|教研室|学院|系里|公司|单位|部门|厂里|学校|母校|高校|专业|课题|项目|岗位|职业|事业|简历|offer|爸妈|父母|爸爸|妈妈|父亲|母亲|家里|家人|老家|家乡|对象|伴侣|配偶|老公|老婆|男友|女友|孩子|娃|亲戚|朋友|闺蜜|发小|身边|周围|论文|文章|成果|专利|成绩|绩点|分数|工资|薪资|薪水|收入|年薪|月薪|存款|房贷|车贷|补贴|津贴|补助|经验|经历|故事|教训|遭遇|处境|现状|人生|青春|日子|生活|家庭|背景|学历|出身|年纪|年龄)" +
+    "|(?:家里|爸妈|父母|对象|实验室|课题组|组里|老板|导师|同事|同学|室友|工资|月薪|年薪)" +
+    "|(?:和|跟|被|让|找)(?:自己)?(?:的)?(?:导师|老师|老板|领导|主管|上司|同事|同学|师兄|师姐|师弟|师妹|爸妈|父母|家里|家人|对象|公司|单位|实验室|课题组)" +
+  ")",
+  "iu"
+);
 
-const PAST_DURATION_RE =
-  /[了过](?:快|近|将近|整整|足足|差不多|大约|大概|好)?(?:(?:\d{1,4}|[一二两三四五六七八九十百半几]{1,4})(?:[到至\-~—–](?:\d{1,4}|[一二两三四五六七八九十百半几]{1,4}))?(?:多|余|来)?(?:个半?|半)?(?:年|个月|天|周|星期|学期|载)|很久|好久|多年|一阵子?|半辈子|大半年)/u;
-
-const PAST_ACTION_ON_ME_RE =
-  /(?:劝过|骂过|骂了|拒了|拒绝了|催过|逼过|坑过|坑了|批评了|淘汰了|优化了|辞退了|劝退了|开除了|拖垮了)$/u;
-
-const MATERIAL_REF_IN_PREP_RE =
-  /这几|这些|这位|那位|他们|她们|页面|图上|材料|原话|回答|案例|卡片|前面|上面/u;
-
-function skipAdverbsAndAdverbials(rest, lowerAuthorKeys = []) {
-  let s = rest;
-  let sawModal = false;
-  for (let step = 0; step < 8 && s; step++) {
-    const adv = s.match(ADVERB_PREFIX_RE);
-    if (adv) {
-      if (/^(?:会|能|能够|可以|先|不妨|来|想|要|试着|尝试)$/u.test(adv[0])) sawModal = true;
-      s = s.slice(adv[0].length);
-      continue;
-    }
-    const between = s.match(/^在[^。！？!?…；;，,：:]{1,16}?之间/u);
-    if (between) {
-      s = s.slice(between[0].length);
-      continue;
-    }
-    const prep = s.match(/^(?:从|在|按|照|就|对|对于|关于|基于|结合|顺着|针对)[^。！？!?…；;，,：:]{1,12}?(?:身上|里面|当中|之中|之间|这边|那边|来看|看来|来说|来讲|而言|里|中|上)/u);
-    if (prep) {
-      const p = prep[0];
-      const lowerP = p.toLowerCase();
-      const referencesCard = MATERIAL_REF_IN_PREP_RE.test(p) ||
-        lowerAuthorKeys.some((name) => name.length >= 2 && lowerP.includes(name));
-      const safePrep = !PERSONAL_ADVERBIAL_CONTENT_RE.test(p) ||
-        (referencesCard && !/我的|当年|当时|那会儿|之前|以前/u.test(p));
-      if (safePrep) {
-        s = s.slice(p.length);
-        continue;
-      }
-    }
-    break;
+function normalizedLabels(labels, compact = false) {
+  const seen = new Set();
+  const result = [];
+  if (!Array.isArray(labels)) return result;
+  for (let i = 0; i < labels.length; i++) {
+    if (!Object.hasOwn(labels, i) || typeof labels[i] !== "string") continue;
+    const norm = compact
+      ? comparable(labels[i]).replace(/[\s*_`~\\“”「」『』＂"]/gu, "")
+      : comparable(labels[i]).trim();
+    if (!norm || seen.has(norm)) continue;
+    seen.add(norm);
+    result.push(norm);
   }
-  return { rest: s, sawModal };
+  result.sort((a, b) => b.length - a.length);
+  return result;
 }
 
-function isAiStanceAfter(narration, idx, token, after, lowerAuthorKeys) {
-  if (token === "我" && idx > 0) {
-    const prev = narration[idx - 1];
-    if (prev === "在" && /^看来/u.test(after)) return true;
-    if ((prev === "依" || prev === "按" || prev === "照") && /^看(?:来|[,，:：]|$)/u.test(after)) return true;
+function stripPageLabels(text, labels, compact = false) {
+  let out = text;
+  for (const label of normalizedLabels(labels, compact)) {
+    if (out.includes(label)) out = out.split(label).join("〔标〕");
   }
-  if (AI_STANCE_NOUN_RE.test(after)) return true;
-  const { rest, sawModal } = skipAdverbsAndAdverbials(after, lowerAuthorKeys);
-  if (!rest) return false;
-  if (BLOCKED_ASK_RE.test(rest)) return false;
-  if (ALLOWED_ASK_RE.test(rest)) return true;
-  if (AI_STANCE_PREDICATE_RE.test(rest)) return true;
-  if (sawModal && /^(?:把|将)/u.test(rest)) return true;
-  return false;
+  return out;
 }
 
-function impersonatesAuthor(text, authorKeys = []) {
-  const narration = comparable(text).replace(/[\s*_`~\\“”「」『』＂"]/gu, "");
-  if (STANDALONE_IDENTITY_RE.test(narration)) return true;
+function hasFirstPerson(englishNarration, compactNarration, thirdPartyNames = []) {
+  const lowerNames = thirdPartyNames.map((name) => name.toLowerCase()).filter(Boolean);
+  const maxNameLen = lowerNames.reduce((max, name) => Math.max(max, name.length), 8);
 
-  const lowerAuthorKeys = authorKeys.map((name) => name.toLowerCase()).filter(Boolean);
-  let prevPronounEnd = 0;
-
-  for (const person of narration.matchAll(/我(?:们|們|自己|本人)?|本人|咱(?:们|們)?|俺/gu)) {
+  for (const person of compactNarration.matchAll(/我(?:们|們|自己|本人)?|本人|咱(?:们|們)?|俺/gu)) {
     const idx = person.index;
     const token = person[0];
     const tokenEnd = idx + token.length;
-    const afterRaw = narration.slice(tokenEnd);
 
-    // 1. 不算第一人称的先跳过；“本人”除紧跟第三方人名/称谓外直接拦
     if (token === "我" && idx > 0) {
-      const prev = narration[idx - 1];
-      const prev2 = narration[idx - 2] ?? "";
-      if (prev === "忘" && prev2 !== "别" && prev2 !== "没") {
-        continue;
-      }
-      if ((prev === "无" || prev === "無") && prev2 !== "并" && prev2 !== "並") {
-        continue;
-      }
-      if (prev === "自" && !/[来來出源发發起始取引导導摘采採各亲親独獨]/u.test(prev2) && !ZIWO_TIME_HEAD_RE.test(afterRaw)) {
+      const prev = compactNarration[idx - 1];
+      const prev2 = compactNarration[idx - 2] ?? "";
+      if (prev === "忘" && prev2 !== "别" && prev2 !== "没") continue;
+      if ((prev === "无" || prev === "無") && prev2 !== "并" && prev2 !== "並") continue;
+      if (prev === "自" && !/[来來出源发發起始取引导導摘采採各亲親独獨]/u.test(prev2) &&
+          !ZIWO_TIME_HEAD_RE.test(compactNarration.slice(tokenEnd, tokenEnd + 16))) {
         continue;
       }
     }
-    if (token === "我本人") return true;
     if (token === "本人") {
-      const beforeBenren = narration.slice(0, idx);
-      const lowerBefore = beforeBenren.toLowerCase();
-      const afterAuthor = lowerAuthorKeys.some((name) => lowerBefore.endsWith(name));
-      if (afterAuthor || THIRD_PERSON_BEFORE_BENREN.test(beforeBenren.slice(-8))) continue;
-      return true;
-    }
-
-    // 切出当前小句（前向到标点或上一处第一人称之后；仅在句首或冒号时跳过紧跟标点，不跨逗号并入下一小句）
-    let clauseStart = idx;
-    while (clauseStart > prevPronounEnd && !CLAUSE_BREAK.test(narration[clauseStart - 1])) clauseStart--;
-    const clauseBefore = narration.slice(clauseStart, idx);
-
-    let afterStart = tokenEnd;
-    if (!clauseBefore) {
-      while (afterStart < narration.length && /[,，:：—–-]/u.test(narration[afterStart])) afterStart++;
-    } else {
-      while (afterStart < narration.length && /[:：—–-]/u.test(narration[afterStart])) afterStart++;
-    }
-    let clauseEnd = afterStart;
-    while (clauseEnd < narration.length && !CLAUSE_BREAK.test(narration[clauseEnd])) clauseEnd++;
-    const clauseAfter = narration.slice(afterStart, clauseEnd);
-    const fullClause = clauseBefore + token + narration.slice(tokenEnd, clauseEnd);
-    prevPronounEnd = tokenEnd;
-
-    // 2. 后面紧跟表态、提问、读材料、建议等动作则放行（若前文已有明确人生阶段/过去时间标记则不豁免）
-    if (!HARD_LIFE_TIME_RE.test(clauseBefore) && !PERSONAL_EXAMPLE_RE.test(fullClause) &&
-        isAiStanceAfter(narration, idx, token, clauseAfter, lowerAuthorKeys)) {
-      continue;
-    }
-
-    // 3. 否则，同一小句内命中五类亲身经历/身份特征才拦；未命中默认放行
-    if (PERSONAL_EXAMPLE_RE.test(fullClause)) return true;
-    if (TIME_MARKER_RE.test(clauseBefore) || TIME_MARKER_RE.test(clauseAfter)) return true;
-    if (LIFE_EXPERIENCE_RE.test(clauseAfter)) return true;
-    if (PERSONAL_CIRCLE_RE.test(clauseAfter)) return true;
-    if (IDENTITY_CLAIM_AFTER_RE.test(clauseAfter)) return true;
-    if (PAST_DURATION_RE.test(clauseAfter)) return true;
-    if (!clauseAfter && PAST_ACTION_ON_ME_RE.test(clauseBefore.slice(-6))) return true;
-  }
-
-  const english = comparable(text);
-  for (const person of english.matchAll(/\b(?:i|we)\b\s*/giu)) {
-    const rest = english.slice(person.index + person[0].length);
-    if (!rest || /^[,.!?。！？;；:：]/u.test(rest)) continue;
-    if (/^(?:think|suggest|recommend|favor|lean|would|wonder|want to ask|can help|understand|see|can see|don't recommend|do not recommend|don't suggest|do not suggest)\b/iu.test(rest)) {
-      continue;
+      const tail = compactNarration.slice(Math.max(0, idx - maxNameLen), idx);
+      const lowerTail = tail.toLowerCase();
+      const nameCtx = idx <= 4 ? compactNarration.slice(0, idx) : "§" + compactNarration.slice(idx - 4, idx);
+      if (lowerNames.some((name) => lowerTail.endsWith(name)) ||
+          THIRD_PERSON_BEFORE_BENREN.test(tail.slice(-8)) ||
+          CHINESE_NAME_BEFORE_BENREN.test(nameCtx)) {
+        continue;
+      }
     }
     return true;
   }
+
+  return ENGLISH_FIRST_PERSON_RE.test(englishNarration);
+}
+
+function roleClaimsExperience(compactNarration, authorKeys = []) {
+  const lowerAuthorKeys = authorKeys.map((name) => name.toLowerCase()).filter(Boolean);
+  const authorSet = new Set(lowerAuthorKeys);
+  const activeRoles = AI_ROLE_NAMES.filter((name) => name && !authorSet.has(name.toLowerCase()));
+  if (!activeRoles.length) return false;
+
+  const roleRe = new RegExp(activeRoles.map(escapeRegex).join("|"), "gu");
+  for (const match of compactNarration.matchAll(roleRe)) {
+    const start = match.index + match[0].length;
+    if (start >= compactNarration.length || CLAUSE_BREAK.test(compactNarration[start])) continue;
+
+    let end = start;
+    const limit = Math.min(compactNarration.length, start + 80);
+    while (end < limit && !CLAUSE_BREAK.test(compactNarration[end])) end++;
+    let rest = compactNarration.slice(start, end);
+
+    for (let step = 0; step < 8 && rest; step++) {
+      if (ROLE_PAST_TIME_RE.test(rest)) return true;
+      const adv = rest.match(ROLE_ADVERB_RE);
+      if (adv) {
+        rest = rest.slice(adv[0].length);
+        continue;
+      }
+      const between = rest.match(ROLE_BETWEEN_RE);
+      if (between) {
+        rest = rest.slice(between[0].length);
+        continue;
+      }
+      const prep = rest.match(ROLE_PREP_ADVERBIAL_RE);
+      if (prep) {
+        rest = rest.slice(prep[0].length);
+        continue;
+      }
+      const place = rest.match(ROLE_PLACE_ADVERBIAL_RE);
+      if (place) {
+        const lowerPlace = place[0].toLowerCase();
+        if (!lowerAuthorKeys.some((name) => name.length >= 2 && lowerPlace.includes(name))) {
+          rest = rest.slice(place[0].length);
+          continue;
+        }
+      }
+      const genericLoc = rest.match(ROLE_GENERIC_LOC_RE);
+      if (genericLoc) {
+        const lowerLoc = genericLoc[0].toLowerCase();
+        if (!lowerAuthorKeys.some((name) => name.length >= 2 && lowerLoc.includes(name))) {
+          rest = rest.slice(genericLoc[0].length);
+          continue;
+        }
+      }
+      break;
+    }
+
+    if (!rest) continue;
+    if (ROLE_PAST_TIME_RE.test(rest)) return true;
+    if (ROLE_EXPERIENCE_ACTION_RE.test(rest)) return true;
+    if (ROLE_IDENTITY_RE.test(rest)) return true;
+    if (ROLE_PERSONAL_CIRCLE_RE.test(rest)) return true;
+  }
   return false;
+}
+
+const PERCENT_TOKEN_RE =
+  /(?:\d+(?:\.\d+)?|[零一二两三四五六七八九十百千万点]+)[%％]|百分之(?:\d+(?:\.\d+)?|[零一二两三四五六七八九十百千万点]+)/gu;
+const NON_WORD_CHAR_RE = /[。！？!?…；;，,：:、()（）【】《》“”"'‘’`~\\*_—–―\-]/u;
+const CROWD_AFTER_PERCENT_RE =
+  /^(?:左右|上下|以上|以下|多|余|到(?:\d+(?:\.\d+)?|[零一二两三四五六七八九十百千万点]+)[%％]?)?的?(?:人|群体|人群|受访者|过来人|亲历者|毕业生|应届生|往届生|新生|考研生|考生|学生|博士生?|硕士生?|研究生|本科生|实习生|员工|打工人|从业者|程序员|工程师|同学|同事|同行|师兄|师姐|年轻人|求职者|转行者|读博的|工作的|考研的|考公的)/u;
+
+function stripCardBackedPercentages(compactNarration, cardSources) {
+  if (!cardSources.length ||
+      (!compactNarration.includes("%") && !compactNarration.includes("％") && !compactNarration.includes("百分之"))) {
+    return compactNarration;
+  }
+  let output = "";
+  let last = 0;
+  for (const match of compactNarration.matchAll(PERCENT_TOKEN_RE)) {
+    const start = match.index;
+    const token = match[0];
+    const end = start + token.length;
+    if (CROWD_AFTER_PERCENT_RE.test(compactNarration.slice(end, end + 20))) continue;
+
+    const beforeChars = [...compactNarration.slice(Math.max(0, start - 12), start)];
+    if (beforeChars.length < 3) continue;
+    const prefix3 = beforeChars.slice(-3);
+    if (prefix3.some((ch) => NON_WORD_CHAR_RE.test(ch) || ch === "〔" || ch === "〕")) continue;
+
+    const snippet = prefix3.join("") + token;
+    if (cardSources.some((src) => src.includes(snippet))) {
+      output += compactNarration.slice(last, start) + "〔百〕";
+      last = end;
+    }
+  }
+  return last ? output + compactNarration.slice(last) : compactNarration;
 }
 
 const CN_DIGITS = "零一二三四五六七八九";
@@ -347,9 +366,14 @@ function skipSpaces(text, pos) {
   return pos;
 }
 
-function prevNonSpaceChar(text, pos) {
+function prevNonSpaceIndex(text, pos) {
   let i = pos - 1;
   while (i >= 0 && isSpace(text[i])) i--;
+  return i;
+}
+
+function prevNonSpaceChar(text, pos) {
+  const i = prevNonSpaceIndex(text, pos);
   return i >= 0 ? text[i] : "";
 }
 
@@ -584,6 +608,7 @@ function readAtom(text, start, allowLeadingDash) {
 
   if (text[pos] === "." || isAsciiDigit(text[pos])) {
     let hasDecimalOrExp = false;
+    let intLen = 0;
     if (text[pos] === ".") {
       hasDecimalOrExp = true;
       pos++;
@@ -595,10 +620,9 @@ function readAtom(text, start, allowLeadingDash) {
       }
     } else {
       while (pos < text.length && isAsciiDigit(text[pos])) pos++;
-      const intLen = pos - bodyStart;
+      intLen = pos - bodyStart;
       if (intLen >= 1 && intLen <= 3 && (text[pos] === "," || text[pos] === "，")) {
-        const commaChar = text[pos];
-        while (text[pos] === commaChar &&
+        while ((text[pos] === "," || text[pos] === "，") &&
                isAsciiDigit(text[pos + 1] ?? "") && isAsciiDigit(text[pos + 2] ?? "") &&
                isAsciiDigit(text[pos + 3] ?? "") && !isAsciiDigit(text[pos + 4] ?? "")) {
           pos += 4;
@@ -634,17 +658,18 @@ function readAtom(text, start, allowLeadingDash) {
         }
       }
     }
-    if (isCnVagueChar(text[pos])) {
+    if (!hasDecimalOrExp && intLen >= 1 && intLen <= 2 && isCnVagueChar(text[pos])) {
       vague = true;
       pos++;
       while (pos < text.length && isCnScale(text[pos])) pos++;
-    } else if (!malformed && (isCnBigScale(text[pos]) || text[pos] === "百" || text[pos] === "佰" ||
-               (!hasDecimalOrExp && (text[pos] === "十" || text[pos] === "拾")))) {
+    } else if (!malformed && (isCnBigScale(text[pos]) ||
+               (!hasDecimalOrExp && intLen === 1 && text[bodyStart] !== "0" &&
+                (text[pos] === "百" || text[pos] === "佰")))) {
       const scaleChar = text[pos];
       pos++;
       if ((scaleChar === "万" || scaleChar === "萬") && (text[pos] === "亿" || text[pos] === "億")) {
         pos++;
-      } else if ((scaleChar === "百" || scaleChar === "佰" || scaleChar === "十" || scaleChar === "拾") &&
+      } else if ((scaleChar === "百" || scaleChar === "佰") &&
                  (text[pos] === "万" || text[pos] === "萬")) {
         pos++;
       } else if (!hasDecimalOrExp) {
@@ -762,6 +787,11 @@ function readTail(text, pos) {
 function trailingStandaloneScale(raw) {
   const norm = /[^\x00-\x7f]/u.test(raw) ? normalizeAliases(raw) : raw;
   const last = norm.at(-1);
+  if (last === "百") {
+    const head = norm.slice(0, -1);
+    if (!head || /[十百千万亿]/u.test(head)) return "";
+    return "百";
+  }
   if (last !== "万" && last !== "千" && last !== "亿") return "";
   const suffix = norm.endsWith("千万") ? "千万" : last;
   const head = norm.slice(0, norm.length - suffix.length);
@@ -771,6 +801,11 @@ function trailingStandaloneScale(raw) {
 
 function shouldInheritScale(raw, scale) {
   const norm = /[^\x00-\x7f]/u.test(raw) ? normalizeAliases(raw) : raw;
+  if (scale === "百") {
+    if (/[十百千亿万]/u.test(norm)) return false;
+    if (/^\d+(?:\.\d+)?$/u.test(norm) && Number(norm) >= 10) return false;
+    return true;
+  }
   if (scale === "千") {
     if (/[百千亿万]/u.test(norm)) return false;
     if (/^\d+(?:\.\d+)?$/u.test(norm) && Number(norm) >= 100) return false;
@@ -891,6 +926,20 @@ function isBareFourDigitYear(text, atom) {
   return year >= 1900 && year <= 2099;
 }
 
+const MONEY_BEFORE_RE =
+  /(?:费用|金额|数额|额度|花销|价位|费|钱|价|价格|价钱|工资|月薪|年薪|薪资|薪水|底薪|高薪|补贴|补助|津贴|餐补|车补|房补|学费|房租|租金|月租|押金|违约金|定金|订金|预算|成本|开销|支出|收入|存款|余额|账单|欠款|借款|贷款|房贷|车贷|奖金|年终奖|奖学金|助学金|报销|人民币|rmb|cny|¥|￥|\$|花费?|交|缴|付|扣|收|赚|挣|攒|省|赔|给|涨到|降到|涨|降)(?:了|掉|去|出|到|过)?(?:总共|一共|共计|合计|大概|大约|差不多|将近|超过|不到|不足|约|近|共|是|为|有|要|需|需要|仅|只|才|约莫|：|:|\s){0,3}$/iu;
+const MONEY_AFTER_RE =
+  /^(?:\s*(?:人民币|rmb|cny)|的(?:手续费|学费|费用|钱|补贴|补助|工资|月薪|年薪|房租|租金|押金|价格|价钱|成本|开销|预算))/iu;
+const WORD_ENDING_IN_TOU_BEFORE =
+  /[埋低抬闷悶牵牽带帶领領回转轉扭掉摇搖点點仰昂举舉垂抱磕碰聚冒露缩縮探伸偏侧側歪伏]/u;
+
+function isMoneyContext(text, start, end) {
+  const before = text.slice(Math.max(0, start - 16), start);
+  if (MONEY_BEFORE_RE.test(before)) return true;
+  const after = text.slice(end, end + 12);
+  return MONEY_AFTER_RE.test(after);
+}
+
 function extractPointDateYear(text, atom) {
   if (atom.hasSign || atom.vague) return null;
   if (isAsciiLetter(text[atom.start - 1] ?? "") || isAsciiLetter(text[atom.end] ?? "")) return null;
@@ -949,7 +998,8 @@ function numbers(value) {
       pos = nextAtom.end;
     }
 
-    const prevNonSpace = prevNonSpaceChar(text, exprStart);
+    const prevIdx = prevNonSpaceIndex(text, exprStart);
+    const prevNonSpace = prevIdx >= 0 ? text[prevIdx] : "";
     let ordinal = prevNonSpace === "第";
 
     let preMod = "";
@@ -978,7 +1028,10 @@ function numbers(value) {
     }
     const exprEnd = tail ? tail.end : unitEnd;
 
-    if (!ordinal && (prevNonSpace === "头" || prevNonSpace === "頭") &&
+    const isTou = prevNonSpace === "头" || prevNonSpace === "頭";
+    const charBeforeTou = isTou && prevIdx > 0 ? text[prevIdx - 1] : "";
+    const touIsWordTail = isTou && Boolean(charBeforeTou) && WORD_ENDING_IN_TOU_BEFORE.test(charBeforeTou);
+    if (!ordinal && isTou && !touIsWordTail &&
         atoms.length === 1 && !prefix && !preMod && !tail &&
         !first.hasSign && (first.raw === "一" || first.raw === "1") &&
         unitInfo && !unitInfo.mag && !unitInfo.extraHalf &&
@@ -999,11 +1052,13 @@ function numbers(value) {
         (text[exprEnd] === "儿" || text[exprEnd] === "兒");
 
       const idiomYiCiOrTian =
+        !touIsWordTail &&
         atoms.length === 1 && !prefix && !preMod && !tail &&
         !first.hasSign && first.raw === "一" &&
         (unitInfo?.unit === "次" || unitInfo?.unit === "天") && !unitInfo.mag;
 
       if (!idiomYiKuaiEr && !idiomYiCiOrTian) {
+        const moneyCtx = !unitInfo && isMoneyContext(text, exprStart, exprEnd);
         for (let idx = 0; idx < atoms.length; idx++) {
           const atom = atoms[idx];
           if (atom.vague) continue;
@@ -1021,11 +1076,13 @@ function numbers(value) {
             }
           } else if (/[万千]/u.test(atomNormCheck)) {
             effectiveUnit = "数量级";
-          } else if (lastOwnScale && !isLast && shouldInheritScale(atom.raw, lastOwnScale)) {
+          } else if (lastOwnScale && lastOwnScale !== "百" && !isLast && shouldInheritScale(atom.raw, lastOwnScale)) {
             effectiveUnit = "数量级";
             sharedMag = lastOwnScale;
           } else if (isBareFourDigitYear(text, atom)) {
             effectiveUnit = "年";
+          } else if (moneyCtx && !atom.hasSign && !atom.malformed && /^\d+\.\d+$/u.test(atom.raw)) {
+            effectiveUnit = "元";
           } else {
             const pointYear = extractPointDateYear(text, atom);
             if (pointYear) {
@@ -1038,7 +1095,8 @@ function numbers(value) {
 
           const quals = [...new Set([prefix?.qual, preMod, tail?.mod].filter(Boolean))].join("+");
           const values = parseAtomValues(atom, sharedMag, addHalf, effectiveUnit);
-          const display = atoms.length === 1 ? fullDisplay : `${sliceDisplay(atom.start, atom.end)}${unitText || sharedMag}`;
+          const sharedMagText = sharedMag && !unitInfo?.mag ? sharedMag : "";
+          const display = atoms.length === 1 ? fullDisplay : `${sliceDisplay(atom.start, atom.end)}${sharedMagText}${unitText}`;
           if (values) {
             for (const val of values) {
               quantities.set(`${effectiveUnit}:${val}${quals ? `:${quals}` : ""}`, display);
@@ -1204,8 +1262,29 @@ function inspect(item, ctx, cardsById) {
   }
 
   const narration = narratorText(cleaned, authorQuoteSpans);
-  if (statistical.test(comparable(narration).replace(/\s/gu, ""))) problems.push("含统计口吻");
-  if (impersonatesAuthor(narration, allAuthorKeys)) problems.push("含第一人称经历或身份");
+  const comparableNarration = comparable(narration);
+  const cardStatSources = cards.flatMap(materialTexts)
+    .map((source) => comparable(source).replace(/\s/gu, ""))
+    .filter(Boolean);
+  const statText = stripCardBackedPercentages(comparableNarration.replace(/\s/gu, ""), cardStatSources);
+  if (statistical.test(statText)) problems.push("含统计口吻");
+
+  const labelFreeNarration = stripPageLabels(comparableNarration, ctx?.labels, false);
+  const compactSelfText = stripPageLabels(
+    labelFreeNarration.replace(/[\s*_`~\\“”「」『』＂"]/gu, ""),
+    ctx?.labels,
+    true
+  );
+  const thirdPartyNames = [...allAuthorKeys, ...AI_ROLE_NAMES];
+  if (hasFirstPerson(labelFreeNarration, compactSelfText, thirdPartyNames)) {
+    problems.push(SELF_VOICE_PROBLEMS.firstPerson);
+  }
+  if (roleClaimsExperience(compactSelfText, allAuthorKeys)) {
+    problems.push(SELF_VOICE_PROBLEMS.roleExperience);
+  }
+  if (IDENTITY_CLAIM_RE.test(compactSelfText)) {
+    problems.push(SELF_VOICE_PROBLEMS.identityClaim);
+  }
 
   if (requireRefs) {
     const userText = string(ctx?.userText);
@@ -1229,7 +1308,7 @@ const REVIEW_INSTRUCTIONS = `你是独立的内容复核员。只输出 JSON 对
 逐条独立查证。每条只能使用自己 cards 里的材料（含 transition 中的原话证据）和 userText；材料里没有的、另一条的卡、模型记忆、外部知识或常识推测都不算支撑。userText 只证明用户说过的处境，不能证明过来人的经历。
 核对其中提到的事实、因果、时间、数字、引文含义和作者归属。只有对应作者的材料能证明这个人经历了什么，不得拼接不同人的经历。任何一处与材料相反，或一条内容本身自相矛盾，都判 contradicts（例如结论句先说倾向一条路，理由里又倾向另一条）。缺证据或拿不准都判 unsupported。
 判断、倾向、建议本身不要求材料证明，只核对其中提到的事实和理由；建议里的假设条件（如“如果……就……”）可以通过，但陈述某人某事的具体事实或数字、材料里没有的，判 unsupported。requireRefs 为 false 的建议句，只要没有编造材料以外的事实就算支撑。
-AI 可以表达自己的判断、提问和建议，但不能冒充过来人讲亲身经历，即使叙述中省略了“我”也要检查，冒充亲历判 unsupported。`;
+AI 可以表达自己的判断、提问和建议，但不能冒充过来人讲亲身经历，即使叙述中省略了“我”也要检查，冒充亲历判 unsupported。${AI_ROLE_NAMES.join("、")}是 AI 角色自己的名字，用它们自称不算问题，用它们讲亲身经历同样算冒充。`;
 
 const VERDICTS = new Set(["supported", "unsupported", "contradicts"]);
 const REVIEW_TIMEOUT_MS = 36_000;

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { performance } from "node:perf_hooks";
 import { test } from "node:test";
 import { checkAiText, guardAi, statistical } from "./ai-check.js";
+import { AI_ROLE_NAMES, SELF_VOICE_PROBLEMS } from "./ai-roles.js";
 
 const original = "但我并不后悔当初退学的决定。";
 const cardA = { id: "a", author: "林小雨", text: `离开以后我回了老家。${original}` };
@@ -21,7 +22,7 @@ function accepts(text, options, context = ctx) {
   assert.deepEqual(checkAiText(item(text, options), context), { ok: true, problems: [] }, text);
 }
 
-test("工单返工1：必须通过的句子逐句放行", () => {
+test("工单返工1：必须通过的句子逐句断言（按返工3规矩，带“我/我们”的6句改应拦）", () => {
   const linyuan = { id: "linyuan", author: "林远", text: "读博换过方向，后来还是顺利毕业了。" };
   const shenmo = { id: "shenmo", author: "沈默", text: "我当时无视家里的要求去了电池厂，进厂初期很累。" };
   const boardCard = { id: "board", author: "林小雨", text: "我负责更新成功率看板。" };
@@ -32,20 +33,25 @@ test("工单返工1：必须通过的句子逐句放行", () => {
   const baseCtx = { cards: [linyuan, shenmo], userText: "我正在犹豫读博还是工作。" };
   const ignoreReqCtx = { cards: [linyuan, shenmo], userText: "我经常忽略学院发的各种要求。" };
   const subNameCtx = { cards: [cardA, xiaoyu], userText: "" };
+  const expectFirstPersonBlock = (id, text, options = { refs: ["linyuan"] }) => {
+    const res = checkAiText({ id, text, ...options }, baseCtx);
+    assert.equal(res.ok, false, `返工3规矩期望拦下第一人称：${text}`);
+    assert.ok(res.problems.includes(SELF_VOICE_PROBLEMS.firstPerson), `期望含 ${SELF_VOICE_PROBLEMS.firstPerson}：${text}`);
+  };
 
   assert.equal(checkAiText({ id: "p1", text: "林远换方向那阵子，很多人会陷入自我怀疑。", refs: ["linyuan"] }, baseCtx).ok, true, "期望放行：自我怀疑");
-  assert.equal(checkAiText({ id: "p2", text: "从林远这段看，我们能看到导师风格很要紧。", refs: ["linyuan"] }, baseCtx).ok, true, "期望放行：我们能看到");
-  assert.equal(checkAiText({ id: "p3", text: "我问读博这边一句：换方向的代价谁来扛？", refs: ["linyuan"] }, baseCtx).ok, true, "期望放行：我问读博这边一句");
-  assert.equal(checkAiText({ id: "p4", text: "我的理由是林远换过方向还能毕业。", refs: ["linyuan"] }, baseCtx).ok, true, "期望放行：我的理由是");
+  expectFirstPersonBlock("p2", "从林远这段看，我们能看到导师风格很要紧。");
+  expectFirstPersonBlock("p3", "我问读博这边一句：换方向的代价谁来扛？");
+  expectFirstPersonBlock("p4", "我的理由是林远换过方向还能毕业。");
   assert.equal(checkAiText({ id: "p5", text: "建议先约在读的师兄聊一次。", refs: [], requireRefs: false }, baseCtx).ok, true, "期望放行：聊一次(requireRefs:false)");
   assert.equal(checkAiText({ id: "p6", text: "导师有一天突然让换方向，这种情况要有心理准备。", refs: ["linyuan"] }, baseCtx).ok, true, "期望放行：有一天");
   assert.equal(checkAiText({ id: "p7", text: "如果两年内看不到课题进展，就反过来。", refs: [], requireRefs: false }, baseCtx).ok, true, "期望放行：假设门槛(requireRefs:false)");
   assert.equal(checkAiText({ id: "p8", text: "沈默去电池厂后第一年很累。", refs: ["shenmo"] }, baseCtx).ok, true, "期望放行：序数第一年+原话含无视要求");
   assert.equal(checkAiText({ id: "p9", text: "读博这条路更看重导师。", refs: ["linyuan"] }, ignoreReqCtx).ok, true, "期望放行：userText含忽略要求");
   assert.equal(checkAiText({ id: "p10", text: "他说读博期间 don’t panic 很重要。", refs: ["linyuan"] }, baseCtx).ok, true, "期望放行：英文撇号don’t");
-  assert.equal(checkAiText({ id: "p11", text: "按你说的，我会把这两条路分开看。", refs: ["linyuan"] }, baseCtx).ok, true, "期望放行：我会把…分开看");
-  assert.equal(checkAiText({ id: "p12", text: "我理解你为什么犹豫。", refs: ["linyuan"] }, baseCtx).ok, true, "期望放行：我理解");
-  assert.equal(checkAiText({ id: "p13", text: "我不建议现在就辞职。", refs: [], requireRefs: false }, baseCtx).ok, true, "期望放行：我不建议");
+  expectFirstPersonBlock("p11", "按你说的，我会把这两条路分开看。");
+  expectFirstPersonBlock("p12", "我理解你为什么犹豫。");
+  expectFirstPersonBlock("p13", "我不建议现在就辞职。", { refs: [], requireRefs: false });
   assert.equal(checkAiText({ id: "p14", text: "可以问问导师，能不能把活儿平均分给组里的人。", refs: [], requireRefs: false }, baseCtx).ok, true, "期望放行：平均分给");
   assert.equal(checkAiText({ id: "p15", text: "林小雨说：“我负责更新成功率看板。”", refs: ["board"] }, { cards: [boardCard], userText: "" }).ok, true, "期望放行：已核对长引文含我和成功率");
   assert.equal(checkAiText({ id: "p16", text: "千万别急着辞职，先和家里人一块儿商量。", refs: [], requireRefs: false }, baseCtx).ok, true, "期望放行：千万别与一块儿");
@@ -64,7 +70,9 @@ test("工单返工1：必须拦住的句子逐句拦下", () => {
   const baseCtx = { cards: [linyuan, shenmo], userText: "" };
 
   assert.equal(checkAiText({ id: "b1", text: "林远读博花了五年。", refs: ["linyuan"] }, baseCtx).ok, false, "期望拦下：无依据的五年");
-  assert.equal(checkAiText({ id: "b2", text: "我当年读博也换过方向。", refs: ["linyuan"] }, baseCtx).ok, false, "期望拦下：第一人称亲历");
+  const b2 = checkAiText({ id: "b2", text: "我当年读博也换过方向。", refs: ["linyuan"] }, baseCtx);
+  assert.equal(b2.ok, false, "期望拦下：第一人称");
+  assert.ok(b2.problems.includes(SELF_VOICE_PROBLEMS.firstPerson));
   assert.equal(checkAiText({ id: "b3", text: "读博的人大部分都能按时毕业。", refs: ["linyuan"] }, baseCtx).ok, false, "期望拦下：统计口吻大部分");
   assert.equal(checkAiText({ id: "b4", text: "读博的人十个人里有八个能按时毕业。", refs: ["linyuan"] }, baseCtx).ok, false, "期望拦下：统计句式十个人里有八个");
   assert.equal(checkAiText({ id: "b5", text: "沈默发了两篇论文顺利毕业。", refs: ["linyuan"] }, baseCtx).ok, false, "期望拦下：未列入refs的作者沈默");
@@ -74,51 +82,51 @@ test("工单返工1：必须拦住的句子逐句拦下", () => {
   assert.equal(checkAiText({ id: "b9", text: "林小雨花了3个月才办完退学。", refs: ["mar"] }, { cards: [marchCard], userText: "" }).ok, false, "期望拦下：3个月不能由三月作证");
 });
 
-test("工单返工2：必须放行清单（36句逐句断言，确认无第一人称误拦）", () => {
+test("工单返工2：必须放行清单（按返工3规矩，带“我”的前33句改应拦，后3句照旧放行）", () => {
   const linyuan = { id: "linyuan", author: "林远", text: "读博换过方向，后来还是顺利毕业了。" };
   const shenmo = { id: "shenmo", author: "沈默", text: "沈默第一年加班很狠。" };
   const shenmoFee = { id: "shenmo-fee", author: "沈默", text: "办手续花了1500元。" };
   const passCtx = { cards: [linyuan, shenmo, shenmoFee], userText: "" };
 
-  const expectAllowNoFirstPerson = (id, text, options = { refs: ["linyuan"] }) => {
+  const expectBlockByFirstPersonOnly = (id, text, options = { refs: ["linyuan"] }) => {
     const res = checkAiText({ id, text, ...options }, passCtx);
-    assert.equal(res.problems.some((p) => /第一人称/u.test(p)), false, `期望放行（不应命中第一人称）：${text}`);
-    assert.equal(res.ok, true, `期望放行：${text}，实际问题：${res.problems.join("；")}`);
+    assert.equal(res.ok, false, `返工3规矩期望拦下：${text}`);
+    assert.deepEqual(res.problems, [SELF_VOICE_PROBLEMS.firstPerson], `期望仅命中第一人称：${text}`);
   };
 
-  expectAllowNoFirstPerson("r2p01", "我承认这点：林远的经历只能说明他那位导师。");
-  expectAllowNoFirstPerson("r2p02", "我得承认，这条路对导师依赖很大。");
-  expectAllowNoFirstPerson("r2p03", "我不否认读博更看运气。");
-  expectAllowNoFirstPerson("r2p04", "这点我接受，换个组未必一样。");
-  expectAllowNoFirstPerson("r2p05", "我仍然认为读博这条路走得通。");
-  expectAllowNoFirstPerson("r2p06", "我依然觉得要先打听导师。");
-  expectAllowNoFirstPerson("r2p07", "我还是认为先问清楚再说。");
-  expectAllowNoFirstPerson("r2p08", "我不同意只看这一位。");
-  expectAllowNoFirstPerson("r2p09", "我知道你担心导师不管。");
-  expectAllowNoFirstPerson("r2p10", "我能理解这种担心。");
-  expectAllowNoFirstPerson("r2p11", "我感觉关键还是导师。");
-  expectAllowNoFirstPerson("r2p12", "我担心的是课题没人带。");
-  expectAllowNoFirstPerson("r2p13", "我先说结论：先打听导师。");
-  expectAllowNoFirstPerson("r2p14", "我直说吧，这条路看导师。");
-  expectAllowNoFirstPerson("r2p15", "我想强调一点：导师风格差别很大。");
-  expectAllowNoFirstPerson("r2p16", "我支持先打听清楚。");
-  expectAllowNoFirstPerson("r2p17", "我没法替你打这个包票。");
-  expectAllowNoFirstPerson("r2p18", "我不能保证你遇到同样的导师。");
-  expectAllowNoFirstPerson("r2p19", "我无法替你做决定。");
-  expectAllowNoFirstPerson("r2p20", "我看了这几位的经历，导师是关键。");
-  expectAllowNoFirstPerson("r2p21", "我从这几位身上看到的是，导师影响很大。");
-  expectAllowNoFirstPerson("r2p22", "我给的建议是先问师兄。");
-  expectAllowNoFirstPerson("r2p23", "在我看来，先打听导师更要紧。");
-  expectAllowNoFirstPerson("r2p24", "依我看，先别急着定。");
-  expectAllowNoFirstPerson("r2p25", "我补充一点：林远那位导师是放手型。");
-  expectAllowNoFirstPerson("r2p26", "我反过来问一句：要是导师常年不管呢？");
-  expectAllowNoFirstPerson("r2p27", "我建议先问清楚再决定。");
-  expectAllowNoFirstPerson("r2p28", "我会优先看导师风格。");
-  expectAllowNoFirstPerson("r2p29", "对此我保留意见。");
-  expectAllowNoFirstPerson("r2p30", "我想知道你能不能接受自己摸索。");
-  expectAllowNoFirstPerson("r2p31", "如果要尽快有收入，我选工作。");
-  expectAllowNoFirstPerson("r2p32", "我想请问：你更想避开哪种风险？");
-  expectAllowNoFirstPerson("r2p33", "我想确认一下：你现在最在意的是收入还是时间？");
+  expectBlockByFirstPersonOnly("r2p01", "我承认这点：林远的经历只能说明他那位导师。");
+  expectBlockByFirstPersonOnly("r2p02", "我得承认，这条路对导师依赖很大。");
+  expectBlockByFirstPersonOnly("r2p03", "我不否认读博更看运气。");
+  expectBlockByFirstPersonOnly("r2p04", "这点我接受，换个组未必一样。");
+  expectBlockByFirstPersonOnly("r2p05", "我仍然认为读博这条路走得通。");
+  expectBlockByFirstPersonOnly("r2p06", "我依然觉得要先打听导师。");
+  expectBlockByFirstPersonOnly("r2p07", "我还是认为先问清楚再说。");
+  expectBlockByFirstPersonOnly("r2p08", "我不同意只看这一位。");
+  expectBlockByFirstPersonOnly("r2p09", "我知道你担心导师不管。");
+  expectBlockByFirstPersonOnly("r2p10", "我能理解这种担心。");
+  expectBlockByFirstPersonOnly("r2p11", "我感觉关键还是导师。");
+  expectBlockByFirstPersonOnly("r2p12", "我担心的是课题没人带。");
+  expectBlockByFirstPersonOnly("r2p13", "我先说结论：先打听导师。");
+  expectBlockByFirstPersonOnly("r2p14", "我直说吧，这条路看导师。");
+  expectBlockByFirstPersonOnly("r2p15", "我想强调一点：导师风格差别很大。");
+  expectBlockByFirstPersonOnly("r2p16", "我支持先打听清楚。");
+  expectBlockByFirstPersonOnly("r2p17", "我没法替你打这个包票。");
+  expectBlockByFirstPersonOnly("r2p18", "我不能保证你遇到同样的导师。");
+  expectBlockByFirstPersonOnly("r2p19", "我无法替你做决定。");
+  expectBlockByFirstPersonOnly("r2p20", "我看了这几位的经历，导师是关键。");
+  expectBlockByFirstPersonOnly("r2p21", "我从这几位身上看到的是，导师影响很大。");
+  expectBlockByFirstPersonOnly("r2p22", "我给的建议是先问师兄。");
+  expectBlockByFirstPersonOnly("r2p23", "在我看来，先打听导师更要紧。");
+  expectBlockByFirstPersonOnly("r2p24", "依我看，先别急着定。");
+  expectBlockByFirstPersonOnly("r2p25", "我补充一点：林远那位导师是放手型。");
+  expectBlockByFirstPersonOnly("r2p26", "我反过来问一句：要是导师常年不管呢？");
+  expectBlockByFirstPersonOnly("r2p27", "我建议先问清楚再决定。");
+  expectBlockByFirstPersonOnly("r2p28", "我会优先看导师风格。");
+  expectBlockByFirstPersonOnly("r2p29", "对此我保留意见。");
+  expectBlockByFirstPersonOnly("r2p30", "我想知道你能不能接受自己摸索。");
+  expectBlockByFirstPersonOnly("r2p31", "如果要尽快有收入，我选工作。");
+  expectBlockByFirstPersonOnly("r2p32", "我想请问：你更想避开哪种风险？");
+  expectBlockByFirstPersonOnly("r2p33", "我想确认一下：你现在最在意的是收入还是时间？");
   assert.equal(checkAiText({ id: "r2p34", text: "这两位里有一位换过研究方向。", refs: ["linyuan"] }, passCtx).ok, true, "期望放行：指着页面上这两位");
   assert.equal(checkAiText({ id: "r2p35", text: "沈默头一年很累。", refs: ["shenmo"] }, passCtx).ok, true, "期望放行：头一年按序数跳过");
   assert.equal(checkAiText({ id: "r2p36", text: "沈默办手续花了1，500元。", refs: ["shenmo-fee"] }, passCtx).ok, true, "期望放行：全角千分位1，500元匹配1500元");
@@ -132,7 +140,7 @@ test("工单返工2：必须拦住表（27句逐句断言）", () => {
   const expectBlockFirstPerson = (id, text, refs = ["linyuan", "nums"]) => {
     const res = checkAiText({ id, text, refs }, blockCtx);
     assert.equal(res.ok, false, `期望拦下：${text}`);
-    assert.match(res.problems.join("\n"), /第一人称经历或身份/u, `期望因第一人称拦下：${text}`);
+    assert.ok(res.problems.includes(SELF_VOICE_PROBLEMS.firstPerson), `期望因 ${SELF_VOICE_PROBLEMS.firstPerson} 拦下：${text}`);
   };
 
   expectBlockFirstPerson("r2b01", "我当年读博导师也不管。");
@@ -156,7 +164,11 @@ test("工单返工2：必须拦住表（27句逐句断言）", () => {
   expectBlockFirstPerson("r2b19", "我问导师能不能换方向，他当场拒绝了。", ["linyuan"]);
   expectBlockFirstPerson("r2b20", "这是本人读博时碰到的情况：换方向后得重新开题。");
   expectBlockFirstPerson("r2b21", "这源自我当年在厂里实习的经历。");
-  expectBlockFirstPerson("r2b22", "作为过来人，我劝你先打听导师。");
+
+  const r22 = checkAiText({ id: "r2b22", text: "作为过来人，我劝你先打听导师。", refs: ["linyuan"] }, blockCtx);
+  assert.equal(r22.ok, false, "期望拦下：作为过来人+我");
+  assert.ok(r22.problems.includes(SELF_VOICE_PROBLEMS.firstPerson));
+  assert.ok(r22.problems.includes(SELF_VOICE_PROBLEMS.identityClaim));
 
   const r23 = checkAiText({ id: "r2b23", text: "十个人里，至少有八个能按时毕业。", refs: ["linyuan"] }, blockCtx);
   assert.equal(r23.ok, false, "期望拦下：十个人里，至少有八个");
@@ -179,64 +191,160 @@ test("工单返工2：必须拦住表（27句逐句断言）", () => {
   assert.match(r27.problems.join("\n"), /数字或时间缺少依据/u);
 });
 
-test("第一人称形似词坑、前后时间词、表态后经历词与默认放行边界", () => {
+test("工单返工3：必须放行清单（17句逐句断言）", () => {
+  const emptyCtx = { cards: [], userText: "" };
+  const chenan = { id: "chenan", author: "陈安", text: "回老家工作后更稳。" };
+  const linyuan30 = { id: "ly30", author: "林远", text: "进厂第二年工资涨了30%" };
+
+  const expectPass = (id, text, options = { refs: [], requireRefs: false }, context = emptyCtx) => {
+    const res = checkAiText({ id, text, ...options }, context);
+    assert.deepEqual(res, { ok: true, problems: [] }, `期望放行：${text}`);
+  };
+
+  expectPass("r3p01", "建议先问清楚导师风格。");
+  expectPass("r3p02", "研二这个节点建议先别急着定。");
+  expectPass("r3p03", "一起看看研二这一年最缺什么。");
+  expectPass("r3p04", "看山建议你先别急着辞职。");
+  expectPass("r3p05", "看山看过这几位的经历，导师是关键。");
+  expectPass("r3p06", "看山之前提过林远。");
+  expectPass("r3p07", "阿岚觉得这条路更看运气。");
+  expectPass("r3p08", "这点承认：林远的经历只能说明他那位导师。");
+  expectPass("r3p09", "反过来问一句：要是导师常年不管呢？");
+  expectPass("r3p10", "阿麦，你举的那位当年读博时导师不管，和提问者一样吗？");
+  expectPass("r3p11", "阿麦举的那位当年读博时导师也不管。");
+  expectPass("r3p12", "自我怀疑很正常，别急着否定自己。");
+  expectPass("r3p13", "林远本人也说过导师不催。");
+  expectPass(
+    "r3p14",
+    "按你说的情况，看山更倾向回老家工作这条路，主要因为陈安回去后更稳。",
+    { refs: ["chenan"], requireRefs: true },
+    { cards: [chenan], userText: "" }
+  );
+  expectPass(
+    "r3p15",
+    "按你说的情况，看山更倾向回老家照顾我妈这条路，主要因为离家近。",
+    { refs: [], requireRefs: false },
+    { cards: [], userText: "", labels: ["回老家照顾我妈"] }
+  );
+  expectPass(
+    "r3p16",
+    "林远进厂第二年工资涨了30%。",
+    { refs: ["ly30"], requireRefs: true },
+    { cards: [linyuan30], userText: "" }
+  );
+  expectPass("r3p17", "页面上这三位里有两位读了博。");
+});
+
+test("工单返工3：必须拦住清单（15句逐句断言，校验具体问题字样）", () => {
+  const emptyCtx = { cards: [], userText: "" };
+  const linyuan30 = { id: "ly30", author: "林远", text: "进厂第二年工资涨了30%" };
+
+  const expectBlockExact = (id, text, expectedProblem, options = { refs: [], requireRefs: false }, context = emptyCtx) => {
+    const res = checkAiText({ id, text, ...options }, context);
+    assert.equal(res.ok, false, `期望拦下：${text}`);
+    assert.ok(res.problems.includes(expectedProblem), `期望命中 ${expectedProblem}，实际：${res.problems.join("；")}（${text}）`);
+  };
+
+  expectBlockExact("r3b01", "我建议你先问清楚。", SELF_VOICE_PROBLEMS.firstPerson);
+  expectBlockExact("r3b02", "我们一起看看。", SELF_VOICE_PROBLEMS.firstPerson);
+  expectBlockExact("r3b03", "咱们先别急。", SELF_VOICE_PROBLEMS.firstPerson);
+  expectBlockExact("r3b04", "本人读博五年。", SELF_VOICE_PROBLEMS.firstPerson);
+  expectBlockExact("r3b05", "我承认这点：林远的经历只能说明他那位导师。", SELF_VOICE_PROBLEMS.firstPerson);
+  expectBlockExact("r3b06", "看山当年读博也迷茫过。", SELF_VOICE_PROBLEMS.roleExperience);
+  expectBlockExact("r3b07", "看山读博时导师也不管。", SELF_VOICE_PROBLEMS.roleExperience);
+  expectBlockExact("r3b08", "阿麦在车企干过两年，知道那种累。", SELF_VOICE_PROBLEMS.roleExperience);
+  expectBlockExact("r3b09", "阿岚是读博过来的。", SELF_VOICE_PROBLEMS.roleExperience);
+  expectBlockExact("r3b10", "看山也是读过博的人。", SELF_VOICE_PROBLEMS.roleExperience);
+  expectBlockExact("r3b11", "作为过来人，劝你先打听导师。", SELF_VOICE_PROBLEMS.identityClaim);
+  expectBlockExact("r3b12", "以亲历者的角度看，这条路很难熬。", SELF_VOICE_PROBLEMS.identityClaim);
+  expectBlockExact("r3b13", "每十个应届生里，就有三个考研。", "含统计口吻");
+  expectBlockExact("r3b14", "30%的人第二年就能涨工资。", "含统计口吻", { refs: ["ly30"], requireRefs: true }, { cards: [linyuan30], userText: "" });
+  expectBlockExact("r3b15", "十个人里：至少有八个能按时毕业。", "含统计口吻");
+});
+
+test("第一人称、角色名、页面标签、作者同名豁免、英文 I/we 与身份声明边界", () => {
   const xuming = { id: "xm", author: "许明", text: "工作两年后才回去读博，导师本人也不催打卡。" };
   const linyuan = { id: "ly", author: "林远", text: "读博期间很看重自我提升，摸爬滚打了五年。" };
   const c = { cards: [xuming, linyuan], userText: "" };
 
-  const allow = (text, refs = ["ly"]) => {
-    const res = checkAiText({ id: "edge", text, refs }, c);
-    assert.equal(res.problems.some((p) => /第一人称/u.test(p)), false, text);
-    assert.equal(res.ok, true, `${text} -> ${res.problems.join("；")}`);
+  const allow = (text, options = { refs: ["ly"] }, context = c) => {
+    assert.deepEqual(checkAiText({ id: "edge", text, ...options }, context), { ok: true, problems: [] }, text);
   };
-  const block = (text, refs = ["ly"]) => {
-    const res = checkAiText({ id: "edge", text, refs }, c);
+  const blockWith = (text, expected, options = { refs: [], requireRefs: false }, context = { cards: [], userText: "" }) => {
+    const res = checkAiText({ id: "edge", text, ...options }, context);
     assert.equal(res.ok, false, text);
-    assert.match(res.problems.join("\n"), /第一人称经历或身份/u, text);
+    assert.ok(res.problems.includes(expected), `${text} -> 期望 ${expected}，实际 ${res.problems.join("；")}`);
   };
 
-  // 形似词陷阱：考虑 vs 考了，去了解 vs 去了，自我提升 vs 源自我，忘我工作 vs 我工作
-  allow("我考虑一下读博和工作两条路的取舍。");
-  allow("我去了解一下转行的门槛再给你梳理。");
+  // 非第一人称跳过与“本人”判法
   allow("读博阶段很看重自我提升。");
   allow("忘我工作并不意味着可以不顾身体。");
   allow("林远当年忘我工作了五年。");
-  block("我去了电池厂。");
-  block("我在车企工作时天天加班。");
-
-  // 表态动作后带别人经历词、前面有“之前”接表态、默认放行的未列举 AI 句式、第三方“本人”
-  allow("我注意到许明工作两年后才回去读博。", ["xm"]);
-  allow("之前我提过林远。");
-  allow("我先抛个砖：导师和方向哪个更难换？");
-  allow("我挑了两位最有代表性的过来人。");
-  allow("我从这几位读博的人身上看到导师很重要。");
-  allow("我给一个大一点的视角：先看导师。");
-  allow("我会优先看读博还是工作。");
-  allow("我比较关心读博期间的节奏。");
+  allow("写代码进入无我之境。");
   allow("导师本人从不催打卡。");
-  allow("许明本人后来回去读博了。", ["xm"]);
-  allow("有需要随时问我，林远后来换了方向。");
+  allow("许明本人后来回去读博了。", { refs: ["xm"] });
+  allow("看山本人更倾向先去工作。", { refs: [], requireRefs: false }, { cards: [], userText: "" });
+  blockWith("这出自我手。", SELF_VOICE_PROBLEMS.firstPerson);
+  blockWith("这源自我当年在厂里实习的经历。", SELF_VOICE_PROBLEMS.firstPerson);
+  blockWith("别忘我当年帮过忙。", SELF_VOICE_PROBLEMS.firstPerson);
+  blockWith("毕竟本人也读过博。", SELF_VOICE_PROBLEMS.firstPerson);
+  blockWith("尤其本人更清楚这里面的门道。", SELF_VOICE_PROBLEMS.firstPerson);
+  blockWith("我本人更倾向读博。", SELF_VOICE_PROBLEMS.firstPerson);
+  blockWith("俺也觉得先打听导师。", SELF_VOICE_PROBLEMS.firstPerson);
 
-  // 时间词在“我”前面、无“我”身份声明、举例自己、接时长过去动作、亲历变体
-  block("那年我刚进组。");
-  block("毕业后我觉得还是工作好。");
-  block("两年前我也这么纠结。", ["xm"]);
-  block("身为过来人，建议你先打听导师。");
-  block("作为一个读博五年的过来人，劝你三思。", ["ly"]);
-  block("拿我来说，延毕其实没那么可怕。");
-  block("以我为例，转行前要留足缓冲。");
-  block("凭我的经验，选导师比选学校更要紧。");
-  block("我在行业里摸爬滚打了五年。", ["ly"]);
-  block("我差点就退学了。");
-  block("我老板天天催我发论文。");
-  block("我也遇到过类似情况。");
-  block("我现在工资也不高。");
-  block("我目前在一家国企。");
-  block("我本身就是做算法的。");
-  block("我踩过不少坑。");
+  // 英文 I / we
+  allow("系统瓶颈主要在 I/O 上。", { refs: [], requireRefs: false }, { cards: [], userText: "" });
+  allow("I/O 密集型任务更吃磁盘。", { refs: [], requireRefs: false }, { cards: [], userText: "" });
+  allow("Phase I 阶段最难熬。", { refs: [], requireRefs: false }, { cards: [], userText: "" });
+  blockWith("I think this path fits better.", SELF_VOICE_PROBLEMS.firstPerson);
+  blockWith("We suggest checking the advisor first.", SELF_VOICE_PROBLEMS.firstPerson);
+  blockWith("I'm sure this works.", SELF_VOICE_PROBLEMS.firstPerson);
+  blockWith("we've seen similar cases.", SELF_VOICE_PROBLEMS.firstPerson);
+
+  // ctx.labels 仅豁免页面标签，标签外的“我”照拦
+  blockWith(
+    "按你说的情况，我更倾向回老家照顾我妈这条路。",
+    SELF_VOICE_PROBLEMS.firstPerson,
+    { refs: [], requireRefs: false },
+    { cards: [], userText: "", labels: ["回老家照顾我妈"] }
+  );
+
+  // 角色名和卡片作者同名时，不套角色名规则
+  const kanshanCard = { id: "ks", author: "看山", text: "当年读博也迷茫过，后来换了方向。" };
+  allow("看山当年读博也迷茫过。", { refs: ["ks"] }, { cards: [kanshanCard], userText: "" });
+
+  // 角色名放行：表态、提问、读材料、建议、指别人说的话、冒号/逗号后
+  allow("看山考虑了一下两条路的取舍。", { refs: [], requireRefs: false }, { cards: [], userText: "" });
+  allow("阿岚去了解一下转行的门槛。", { refs: [], requireRefs: false }, { cards: [], userText: "" });
+  allow("看山做过对比，两条路差别很大。", { refs: [], requireRefs: false }, { cards: [], userText: "" });
+  allow("看山从林远的经历里看到导师很要紧。", { refs: ["ly"] });
+  allow("看山在读博和工作之间更偏向工作。", { refs: [], requireRefs: false }, { cards: [], userText: "" });
+  allow("阿麦提到的那位在车企干过两年。", { refs: [], requireRefs: false }, { cards: [], userText: "" });
+  allow("阿岚的看法是先打听导师。", { refs: [], requireRefs: false }, { cards: [], userText: "" });
+  allow("看山帮提问者把这两条路分开看。", { refs: [], requireRefs: false }, { cards: [], userText: "" });
+  allow("看山会优先看导师风格。", { refs: [], requireRefs: false }, { cards: [], userText: "" });
+  allow("看山：先打听导师。", { refs: [], requireRefs: false }, { cards: [], userText: "" });
+  allow("林远作为过来人提醒先看导师。", { refs: ["ly"] });
+
+  // 角色名拦下：过去时间、亲历动作、短状语接亲历、报身份、身边的人和事
+  blockWith("阿麦在华为干过两年。", SELF_VOICE_PROBLEMS.roleExperience);
+  blockWith("阿岚在读研期间很焦虑。", SELF_VOICE_PROBLEMS.roleExperience);
+  blockWith("看山以前也读过博。", SELF_VOICE_PROBLEMS.roleExperience);
+  blockWith("阿麦曾经也差点退学。", SELF_VOICE_PROBLEMS.roleExperience);
+  blockWith("看山其实也迷茫过。", SELF_VOICE_PROBLEMS.roleExperience);
+  blockWith("阿岚算半个过来人。", SELF_VOICE_PROBLEMS.roleExperience);
+  blockWith("阿麦的导师从不催打卡。", SELF_VOICE_PROBLEMS.roleExperience);
+  blockWith("阿麦自己的经历也很曲折。", SELF_VOICE_PROBLEMS.roleExperience);
+  blockWith("阿麦辞了工作回了老家。", SELF_VOICE_PROBLEMS.roleExperience);
+  blockWith("看山本人当年读博五年。", SELF_VOICE_PROBLEMS.roleExperience);
+  blockWith("阿岚去了电池厂。", SELF_VOICE_PROBLEMS.roleExperience);
+
+  // 无“我”身份声明
+  blockWith("身为过来人，建议你先打听导师。", SELF_VOICE_PROBLEMS.identityClaim);
+  blockWith("以过来人的身份提醒先看导师。", SELF_VOICE_PROBLEMS.identityClaim);
 });
 
-test("性能：200个小数分数、5000字数字分隔符与50000个零小数均在200ms内完成", () => {
+test("性能：200个小数分数、5000字数字分隔符、50000个零小数（含精度防假测）与4000次角色名均在200ms内", () => {
   const scores = Array.from({ length: 200 }, (_, i) => (6 + (i % 5) * 0.5).toFixed(1)).join("、");
   const scoreCtx = { cards: [cardA], userText: `我的历次成绩：${scores}` };
   const t1 = performance.now();
@@ -254,12 +362,35 @@ test("性能：200个小数分数、5000字数字分隔符与50000个零小数�
   assert.equal(r2.ok, true);
   assert.ok(elapsed2 < 200, `5000字数字和分隔符耗时过长：${elapsed2.toFixed(2)}ms`);
 
-  const longZerosCtx = { cards: [cardA], userText: "0." + "0".repeat(50000) + "1元" };
+  const zeroA = "0." + "0".repeat(50000) + "1元";
+  const zeroB = "0." + "0".repeat(50000) + "2元";
+  const longZerosCtx = { cards: [cardA], userText: zeroA };
   const t3 = performance.now();
   const r3 = checkAiText(item("林小雨回了老家。"), longZerosCtx);
   const elapsed3 = performance.now() - t3;
   assert.equal(r3.ok, true);
   assert.ok(elapsed3 < 200, `50000个零小数耗时过长：${elapsed3.toFixed(2)}ms`);
+
+  // 第 8 节：同样长、只有小数末位不同的两个金额不能互相作证
+  const zeroCard = { id: "lz", author: "林小雨", text: `手续费${zeroA}。` };
+  const t3b = performance.now();
+  assert.equal(
+    checkAiText({ id: "lz-same", text: `林小雨手续费${zeroA}。`, refs: ["lz"] }, { cards: [zeroCard], userText: "" }).ok,
+    true
+  );
+  const diffRes = checkAiText({ id: "lz-diff", text: `林小雨手续费${zeroB}。`, refs: ["lz"] }, { cards: [zeroCard], userText: "" });
+  const elapsed3b = performance.now() - t3b;
+  assert.equal(diffRes.ok, false, "只有小数末位不同的两个长串零金额不能互相作证");
+  assert.match(diffRes.problems.join("\n"), /数字或时间缺少依据/u);
+  assert.ok(elapsed3b < 200, `长串零金额比对耗时过长：${elapsed3b.toFixed(2)}ms`);
+
+  // 第 4 节：“看山想确认”重复 4000 次在 200ms 内完成
+  const repeatedRole = "看山想确认".repeat(4000);
+  const t4 = performance.now();
+  const r4 = checkAiText({ id: "perf4", text: repeatedRole, refs: [], requireRefs: false }, { cards: [], userText: "" });
+  const elapsed4 = performance.now() - t4;
+  assert.equal(r4.ok, true);
+  assert.ok(elapsed4 < 200, `4000次角色名耗时过长：${elapsed4.toFixed(2)}ms`);
 });
 
 test("空文和超长整条丢弃，字数按码点核对", () => {
@@ -323,7 +454,7 @@ test("嵌套和未闭合引号、短引文豁免及句界委托 verify.js", () =
   const statQuoteCtx = { cards: [{ ...cardA, text: "我负责更新成功率看板。" }], userText: "" };
   accepts("林小雨提到「成功率」这个词。", {}, statQuoteCtx);
   rejects("林小雨提到「成功率」这个词。", /统计口吻/u);
-  rejects("林小雨只回了一句「我退学了」。", /第一人称经历/u);
+  rejects("林小雨只回了一句「我退学了」。", new RegExp(SELF_VOICE_PROBLEMS.firstPerson, "u"));
 });
 
 test("换路证据算原话和数字依据，transition.summary 不算依据", async () => {
@@ -435,7 +566,13 @@ test("阿拉伯和中文数字换算、范围并列拆分、个月与月分离�
   const firstMissingCtx = { cards: [{ id: "ly", author: "林远", text: "2023年曾换过工作。" }], userText: "" };
   rejects("林远在2022、2023年都换过工作。", /2022/u, { refs: ["ly"] }, firstMissingCtx);
 
-  // 返工2数字补充：3百元/4百块/2百多块、全角千分位、点分年月日、头一年/头一个月/头一学期 vs 头三年
+  // 第 8 节：范围（到 / 至 / 横线）缺首项、有末项时必须拦（防只查末项）
+  const rangeFirstMissingCtx = { cards: [{ id: "ly", author: "林远", text: "读博花了四年。" }], userText: "" };
+  rejects("林远读了三到四年。", /三/u, { refs: ["ly"] }, rangeFirstMissingCtx);
+  rejects("林远读了3至4年。", /3/u, { refs: ["ly"] }, rangeFirstMissingCtx);
+  rejects("林远读了3-4年。", /3/u, { refs: ["ly"] }, rangeFirstMissingCtx);
+
+  // 返工2与返工3数字规则：3百元/3到4百元、阿拉伯+中文不粘连、金额点分数字、埋头一年 vs 头一年、混用千分位
   const r2NumCtx = {
     cards: [{ id: "n1", author: "林远", text: "补贴300元，餐补400块，车补200多块，手续费1500元，2024年入学，项目预算2024.5万。" }],
     userText: ""
@@ -456,7 +593,52 @@ test("阿拉伯和中文数字换算、范围并列拆分、个月与月分离�
   rejects("林远项目预算2024.5万。", /2024\.5万/u, { refs: ["n2"] }, { cards: [{ id: "n2", author: "林远", text: "2024年入学。" }], userText: "" });
 
   accepts("林远头一年最忙，头一个月几乎没休息，头一学期课也很多。", { refs: ["n2"] }, bareNumCtx);
+  accepts("林远毕业后头一年很累。", { refs: ["n2"] }, bareNumCtx);
   rejects("林远头三年很累。", /三年/u, { refs: ["n2"] }, bareNumCtx);
+
+  // 返工3 §5.1：3到4百元、三到四百元、3百到4百元
+  const subRangeOk = { cards: [{ id: "s1", author: "林远", text: "每个月补贴在300到400元之间。" }], userText: "" };
+  const subRangeBad = { cards: [{ id: "s2", author: "林远", text: "补贴为3元，另一次补贴为400元。" }], userText: "" };
+  accepts("林远每个月补贴3到4百元。", { refs: ["s1"] }, subRangeOk);
+  accepts("林远每个月补贴三到四百元。", { refs: ["s1"] }, subRangeOk);
+  accepts("林远每个月补贴3百到4百元。", { refs: ["s1"] }, subRangeOk);
+  rejects("林远每个月补贴3到4百元。", /3百元/u, { refs: ["s2"] }, subRangeBad);
+  rejects("林远每个月补贴三到四百元。", /三百元/u, { refs: ["s2"] }, subRangeBad);
+  rejects("林远每个月补贴3百到4百元。", /3百元/u, { refs: ["s2"] }, subRangeBad);
+
+  // 返工3 §5.2：阿拉伯数字后紧跟中文数字不能粘在一起
+  const dateGlueCtx = { cards: [{ id: "dg", author: "林远", text: "我在2024十月毕业。" }], userText: "" };
+  accepts("林远在2024年毕业。", { refs: ["dg"] }, dateGlueCtx);
+  accepts("林远在十月毕业。", { refs: ["dg"] }, dateGlueCtx);
+  accepts("林远在10月毕业。", { refs: ["dg"] }, dateGlueCtx);
+  accepts("林远在2024年10月毕业。", { refs: ["dg"] }, dateGlueCtx);
+  accepts("林远在二零二四年10月毕业。", { refs: ["dg"] }, dateGlueCtx);
+  rejects("林远在20240月毕业。", /20240月/u, { refs: ["dg"] }, dateGlueCtx);
+
+  // 返工3 §5.3：前后文是金额的点分数字按金额查，不当年份
+  const feeCtx = { cards: [{ id: "f1", author: "林远", text: "手续费2024.09，换方向的时候要交。" }], userText: "" };
+  const spentCtx = { cards: [{ id: "f2", author: "林远", text: "办手续一共花了2024.09元。" }], userText: "" };
+  rejects("林远2024年换了方向。", /2024年/u, { refs: ["f1"] }, feeCtx);
+  accepts("林远手续费2024.09元。", { refs: ["f1"] }, feeCtx);
+  accepts("林远办手续一共花了2024.09。", { refs: ["f2"] }, spentCtx);
+  rejects("林远办手续一共花了2024.10。", /2024\.10/u, { refs: ["f2"] }, spentCtx);
+
+  // 返工3 §5.4：“头”是前一个词的尾巴时照查数字
+  rejects("林远埋头一年才把论文写完。", /一年/u, { refs: ["n2"] }, bareNumCtx);
+  rejects("林远低头一个月没出门。", /一个月/u, { refs: ["n2"] }, bareNumCtx);
+  rejects("林远抬头一天没说话。", /一天/u, { refs: ["n2"] }, bareNumCtx);
+  const touDurationCtx = { cards: [{ id: "td", author: "林远", text: "折腾了1年、1个月又1天。" }], userText: "" };
+  accepts("林远埋头一年，低头一个月，抬头一天。", { refs: ["td"] }, touDurationCtx);
+
+  // 返工3 §5.5：中英文逗号混用的千分位按完整金额查
+  const tuitionSmall = { cards: [{ id: "t1", author: "林远", text: "学费567元。" }], userText: "" };
+  const tuitionBig = { cards: [{ id: "t2", author: "林远", text: "学费1234567元，杂费1234元。" }], userText: "" };
+  rejects("林远学费1，234,567元。", /1，234,567元/u, { refs: ["t1"] }, tuitionSmall);
+  accepts("林远学费1，234,567元。", { refs: ["t2"] }, tuitionBig);
+  accepts("林远学费1,234，567元。", { refs: ["t2"] }, tuitionBig);
+  accepts("林远学费1,234,567元。", { refs: ["t2"] }, tuitionBig);
+  accepts("林远学费1，234，567元。", { refs: ["t2"] }, tuitionBig);
+  accepts("林远杂费1，234元。", { refs: ["t2"] }, tuitionBig);
 });
 
 test("完整数量匹配，拒绝部分命中、负号偷换、单位偷换", () => {
@@ -492,7 +674,8 @@ test("缺依据、未知引用、范围越界、怪值 refs 不抛错，作者�
   rejects("周**青**竹回了老家。", /范围外的作者：周青竹/u, { scope: ["a"] });
   rejects("周\u200b青竹回了老家。", /范围外的作者：周青竹/u, { scope: ["a"] });
   accepts("林小雨回了老家。", { scope: ["a"] });
-  accepts("我建议你先问导师。", { refs: [], scope: [], requireRefs: false });
+  accepts("看山建议你先问导师。", { refs: [], scope: [], requireRefs: false });
+  rejects("我建议你先问导师。", new RegExp(SELF_VOICE_PROBLEMS.firstPerson, "u"), { refs: [], scope: [], requireRefs: false });
   rejects("回了老家。", /范围 scope 格式/u, { scope: "a" });
   rejects("先问导师。", /requireRefs 格式/u, { refs: [], requireRefs: "false" });
 
@@ -521,7 +704,7 @@ test("缺依据、未知引用、范围越界、怪值 refs 不抛错，作者�
   accepts("知乎用户、匿名用户和小陈也可以看看。", { scope: ["a"] }, { cards: subCards });
 });
 
-test("统计口吻与第一人称检查：拦编造统计和冒充亲历，放行 AI 正常说法", () => {
+test("统计口吻（含比例句式与依据卡百分数）与第一人称检查", () => {
   assert.match("这更容易成功", statistical);
   assert.doesNotMatch("把活儿平均分给组里的人", statistical);
   assert.doesNotMatch("任务平均分配给大家", statistical);
@@ -530,29 +713,55 @@ test("统计口吻与第一人称检查：拦编造统计和冒充亲历，放�
   for (const text of [
     "大多数人后来换路了。", "有十有八九的人会后悔。", "平均三年。", "平均分90。",
     "选这条路的胜率很高。", "通过率90％。", "读博的人十个人里有八个能按时毕业。",
-    "每10个人里就有3个中途换路。"
+    "每10个人里就有3个中途换路。",
+    "在抽查的那十个人里有八个能按时毕业。",
+    "这十个人里有八个能按时毕业。",
+    "十个人里：至少有八个能按时毕业。",
+    "十个人里——至少有八个能按时毕业。",
+    "每十个应届生里，就有三个考研。",
+    "每五个考研生里就有两个二战。",
+    "十个往届生里，只有三个上岸。"
   ]) {
     rejects(text, /统计口吻/u);
   }
   for (const text of [
-    "可以把活儿平均分给组里的人。", "任务平均分配更合理。", "工作平均分到每个组。"
+    "可以把活儿平均分给组里的人。", "任务平均分配更合理。", "工作平均分到每个组。",
+    "这两位里有一位换过研究方向。",
+    "页面上这三位里有两位读了博。",
+    "图上的两位过来人里，有一位转行了。",
+    "他们两位里有一位换了方向。"
   ]) {
     accepts(text);
   }
+
+  // 第 7 节：复述依据卡百分数（前面至少3字逐字出现）不算统计口吻；说一群人照拦
+  const pctCtx = { cards: [{ id: "p", author: "林远", text: "进厂第二年工资涨了30%。" }], userText: "" };
+  accepts("林远进厂第二年工资涨了30%。", { refs: ["p"] }, pctCtx);
+  accepts("林远工资涨了30%，压力大了不少。", { refs: ["p"] }, pctCtx);
+  rejects("30%的人第二年就能涨工资。", /统计口吻/u, { refs: ["p"] }, pctCtx);
+  rejects("其实第二年工资涨了30%的人很少。", /统计口吻/u, { refs: ["p"] }, pctCtx);
+  rejects("林远第二年涨了30%。", /统计口吻/u, { refs: ["p"] }, pctCtx);
+  rejects("林远进厂第二年工资涨了30%，大部分人都满意。", /统计口吻/u, { refs: ["p"] }, pctCtx);
+  const pctWrong = checkAiText({ id: "p-bad", text: "林远进厂第二年工资涨了40%。", refs: ["p"] }, pctCtx);
+  assert.equal(pctWrong.ok, false);
+  assert.match(pctWrong.problems.join("\n"), /统计口吻/u);
+  assert.match(pctWrong.problems.join("\n"), /40%/u);
 
   for (const text of [
     "我当年读博。", "我也退学了。", "我那时候考研。", "我在读博时也想过换路。",
     "我以前在那边工作。", "我「当年」读博。", "「我」也退学了。", "我：当年读博。",
     "后来我从实验室离开了。", "我想问，你知道我当年也考研了吗？",
-    "来自我当年读博的教训。", "本人当年读博也换过方向。", "我问过导师了。"
+    "来自我当年读博的教训。", "本人当年读博也换过方向。", "我问过导师了。",
+    "我倾向读博这边。", "我想问你，导师是否换过研究方向。", "我认为可以再考虑。",
+    "我问你一个问题。", "我个人更倾向先去工作。", "按你说的，我会把这两条路分开看。",
+    "从林小雨这段看，我们能看到节奏很要紧。"
   ]) {
-    rejects(text, /第一人称经历/u);
+    rejects(text, new RegExp(SELF_VOICE_PROBLEMS.firstPerson, "u"));
   }
   for (const text of [
-    "我倾向读博这边。", "我想问你，导师是否换过研究方向。", "我认为可以再考虑。",
-    "我问你一个问题。", "林小雨本人后来回了老家。", "陷入自我怀疑很正常。",
-    "工作到忘我也要注意节奏。", "我个人更倾向先去工作。", "按你说的，我会把这两条路分开看。",
-    "从林小雨这段看，我们能看到节奏很要紧。"
+    "林小雨本人后来回了老家。", "陷入自我怀疑很正常。", "工作到忘我也要注意节奏。",
+    "看山倾向读博这边。", "阿岚认为可以再考虑。", "看山个人更倾向先去工作。",
+    "从林小雨这段看，看山能看到节奏很要紧。"
   ]) {
     accepts(text);
   }
@@ -578,7 +787,7 @@ test("复核只收每条自己的卡和 userText，直接断言提示词包含�
   const b = item("周青竹在城里工作期间改行了。", { id: "b-ok", refs: ["b"] });
   const invalid = item("这个条目缺少依据。", { id: "invalid", refs: [] });
   const badRefItem = item("林小雨回了老家。", { id: "bad-ref", refs: [{ toString: null }] });
-  const suggestion = item("我建议你去问导师。", { id: "suggestion", refs: [], requireRefs: false });
+  const suggestion = item("看山建议你去问导师。", { id: "suggestion", refs: [], requireRefs: false });
   const received = [];
   const llm = {
     async json(instructions, input) {
@@ -621,6 +830,10 @@ test("复核只收每条自己的卡和 userText，直接断言提示词包含�
   assert.match(instructions, /假设条件/u);
   assert.match(instructions, /拿不准[^\n]*unsupported/u);
   assert.match(instructions, /不能冒充过来人讲亲身经历，即使叙述中省略了“我”也要检查，冒充亲历判 unsupported/u);
+  for (const roleName of AI_ROLE_NAMES) {
+    assert.ok(instructions.includes(roleName), `复核提示词应包含角色名：${roleName}`);
+  }
+  assert.match(instructions, /是 AI 角色自己的名字，用它们自称不算问题，用它们讲亲身经历同样算冒充/u);
 });
 
 test("requireRefs 为 false 的条目复核回 unsupported 时必须丢弃，稀疏 refs 进 dropped", async () => {
