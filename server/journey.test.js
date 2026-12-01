@@ -699,6 +699,14 @@ test("后悔判定检查同一小句的否定词并保留明确后悔", () => {
   ]) assert.equal(hasAffirmativeRegret(text), true, text);
 });
 
+test("后悔判定保留冒号两侧的假设句和反悔句", () => {
+  for (const [text, expected] of [
+    ["我只怕一件事：后悔自己当初选了继续读博。", false],
+    ["我当时担心的是：以后会后悔回老家。", false],
+    ["如果再来一次：我肯定不会选读博。", true]
+  ]) assert.equal(hasAffirmativeRegret(text), expected, text);
+});
+
 test("后悔核对严格排除否定句，仅当原话含肯定后悔或遗憾时放行", () => {
   const negatedQuotes = [
     "走完这三年回过头看，我真的一点也不后悔，反而觉得早点离开校园是对的。",
@@ -2160,6 +2168,38 @@ test("刷新快照的新候选拒绝单段改道，离线重排仍认旧单段",
   const local = enrichSnapshot(preset, payload, tags, { local: true }).assessments.find(({ key }) => key === assessment.key);
   assert.equal(latest.transition, null);
   assert.deepEqual(local.transition, { ...legacy, from_evidence: null, to_evidence: null });
+});
+
+test("离线重排在西柚的一个端点原句缺失时保留旧单段", async () => {
+  const preset = presets.find(({ id }) => id === "city");
+  const payload = JSON.parse(await readFile(new URL("../cache/crossroads/city.json", import.meta.url), "utf8"));
+  const tags = preset.questions.flatMap(({ options }) => options.map(({ tag }) => tag).filter(Boolean));
+  const assessment = payload.assessments.find(({ key }) => key === "article:1926207513411424927");
+  const { from_evidence, to_evidence, ...legacy } = assessment.transition;
+  assessment.transition = legacy;
+  const refresh = () => enrichSnapshot(preset, payload, tags, { local: true })
+    .assessments.find(({ key }) => key === assessment.key).transition;
+  assert.deepEqual(refresh(), { ...legacy, from_evidence, to_evidence });
+
+  const source = payload.sources.find(({ AuthorName }) => AuthorName === "西柚");
+  source.ContentText = source.ContentText.replace("我分别在成都和深圳上过班，但都是从事的是跨境电商",
+    "我之前在上海工作，后来换了一家企业");
+  assert.deepEqual(refresh(), { ...legacy, from_evidence: null, to_evidence: null });
+});
+
+test("离线重排找到西柚的双端却跳过否定词时丢掉改道", async () => {
+  const preset = presets.find(({ id }) => id === "city");
+  const payload = JSON.parse(await readFile(new URL("../cache/crossroads/city.json", import.meta.url), "utf8"));
+  const tags = preset.questions.flatMap(({ options }) => options.map(({ tag }) => tag).filter(Boolean));
+  const assessment = payload.assessments.find(({ key }) => key === "article:1926207513411424927");
+  delete assessment.transition.from_evidence;
+  delete assessment.transition.to_evidence;
+  const source = payload.sources.find(({ AuthorName }) => AuthorName === "西柚");
+  source.ContentText = source.ContentText.replace("我分别在成都和深圳上过班，但都是从事的是跨境电商",
+    "我从没说过---我分别在成都和深圳上过班，但都是从事的是跨境电商");
+  const checked = enrichSnapshot(preset, payload, tags, { local: true }).assessments.find(({ key }) => key === assessment.key);
+  assert.equal(checked.quote, assessment.quote);
+  assert.equal(checked.transition, null);
 });
 
 test("西柚的平均月薪可作改道原话，统计式概述与第三人称证据仍拒收", async () => {

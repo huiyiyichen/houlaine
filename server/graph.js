@@ -54,16 +54,29 @@ function resolvePath(value, outline) {
 function transitionQuote(excerpt, candidate, minimum = 4) {
   if (!usable(candidate)) return null;
   const normalized = plainExcerpt(candidate);
-  for (const quote of new Set([candidate.trim(), normalized, cleanModelQuote(normalized)])) {
+  const candidates = new Set([candidate.trim(), normalized, cleanModelQuote(normalized)]);
+  let aligned;
+  for (const quote of candidates) {
     const start = excerpt.indexOf(quote);
     if (!quote || start < 0) continue;
-    if (hasSkippedNegation(excerpt, start)) return NEGATED_TRANSITION;
-    if ([...quote].length < minimum) return null;
-    const whole = expandToSentence(excerpt, quote, start);
-    return whole && [...whole.quote].length <= MAX_TRANSITION_QUOTE_LENGTH &&
-      !/<[^>]*>/u.test(whole.quote) ? whole.quote : null;
+    aligned = { text: quote, span: { start }, method: "exact" };
+    break;
   }
-  return null;
+  if (!aligned) {
+    for (const quote of candidates) {
+      const match = alignEvidence(excerpt, quote, { minimum, maxLength: MAX_TRANSITION_QUOTE_LENGTH, alreadyPlain: true });
+      if (match?.score !== 1) continue;
+      aligned = match;
+      break;
+    }
+  }
+  if (!aligned) return null;
+  const { text, span: { start }, method } = aligned;
+  if (hasSkippedNegation(excerpt, start)) return NEGATED_TRANSITION;
+  if ([...text].length < minimum) return null;
+  const whole = expandToSentence(excerpt, text, start, { includeTerminalPunctuation: method === "fuzzy" });
+  return whole && [...whole.quote].length <= MAX_TRANSITION_QUOTE_LENGTH &&
+    !/<[^>]*>/u.test(whole.quote) ? whole.quote : null;
 }
 
 export function verifyDualTransition(rawTransition, rawExcerpt, outline, { minimumEvidence = 4, excerptIsPlain = false } = {}) {

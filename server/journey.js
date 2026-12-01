@@ -163,7 +163,7 @@ export function validateSituation(situation) {
 export function hasAffirmativeRegret(text) {
   if (typeof text !== "string" || !text) return false;
   const effectiveText = text.replace(REGRET_REVERSED_RE, " ");
-  for (const { 0: clause, index } of effectiveText.matchAll(/[^。！？!?…；;~～，,：:\n]+/gu)) {
+  for (const { 0: clause, index } of effectiveText.matchAll(/[^，,。！？!?;；\n]+/gu)) {
     if (!clause.trim()) continue;
     if (REGRET_STRONG_PHRASE_RE.test(clause)) return true;
     if (REGRET_HYPOTHETICAL_CLAUSE_RE.test(clause)) continue;

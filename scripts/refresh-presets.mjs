@@ -976,10 +976,9 @@ export function enrichSnapshot(preset, payload, allowedTags, { local = false } =
     const previous = assessment.transition;
     const endpoints = local && previous && previous.from_evidence == null && previous.to_evidence == null
       && LOCAL_TRANSITION_ENDPOINTS[key];
-    const transitionInput = endpoints
+    const transitionInput = endpoints && endpoints.every((quote) => source.excerpt.includes(quote))
       ? { ...previous, from_evidence: endpoints[0], to_evidence: endpoints[1] } : previous;
-    const transition = verifyTransition(transitionInput, source, preset, { prepared: local })
-      ?? (endpoints ? verifyTransition(previous, source, preset, { prepared: true }) : null);
+    const transition = verifyTransition(transitionInput, source, preset, { prepared: local });
     if (transition && transition.to !== path) throw new Error(`${preset.id}/${key} 改道终点与路线不一致`);
 
     return {

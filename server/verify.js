@@ -30,10 +30,10 @@ export function plainExcerpt(value) {
     .replace(/\s+/gu, " ").trim();
 }
 
-export function verifiedQuote(source, quote, minimum = 30) {
-  const text = plainExcerpt(quote);
+export function verifiedQuote(source, quote, minimum = 30, { alreadyPlain = false } = {}) {
+  const text = alreadyPlain ? quote : plainExcerpt(quote);
   if (Array.from(text).length < minimum || /<[^>]*>/.test(text) || QUOTE_SEPARATOR.test(text)) return null;
-  const excerpt = plainExcerpt(source);
+  const excerpt = alreadyPlain ? source : plainExcerpt(source);
   for (let start = excerpt.indexOf(text); start !== -1; start = excerpt.indexOf(text, start + 1)) {
     if (!text || quoteEdgesAvoidSeparators(excerpt, start, start + text.length)) return text;
   }
@@ -141,13 +141,13 @@ export function sentenceAligned(excerpt, quote) {
   return false;
 }
 
-export function expandToSentence(excerpt, quote, start = excerpt.indexOf(quote)) {
+export function expandToSentence(excerpt, quote, start = excerpt.indexOf(quote), { includeTerminalPunctuation = false } = {}) {
   if (!quote || start < 0 || !excerpt.startsWith(quote, start) || QUOTE_SEPARATOR.test(quote)) return null;
   let end = start + quote.length;
   if (insideSeparator(excerpt, start) || insideSeparator(excerpt, end - 1)) return null;
   const expand = !startsSentence(excerpt, start) || !endsSentence(excerpt, end);
   while (!startsSentence(excerpt, start)) start--;
-  if (expand && !boundaryAt(excerpt, end - 1)) {
+  if ((expand || includeTerminalPunctuation) && !boundaryAt(excerpt, end - 1)) {
     while (end < excerpt.length && !boundaryAt(excerpt, end)) end++;
     if (SENTENCE_PUNCTUATION.test(excerpt[end] ?? "")) end++;
   }

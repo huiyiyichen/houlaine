@@ -133,6 +133,32 @@ test("verifyDualTransition 将双端各自扩句，旧单段证据不拆成双�
   assert.equal(verifyDualTransition({ ...raw, evidence: "我在上海做了四年软件开发" }, long, outline), null);
 });
 
+test("改道容许标点和空格差异，上屏保留原文切片", () => {
+  const from = "我之前在上海做了三年产品经理,每天加班到很晚,身体越来越差。";
+  const to = "后来我辞职回到了老家, 考进了县里的事业单位。";
+  const summary = "从上海辞职回老家进事业单位";
+  for (const candidate of [
+    "后来我辞职回到了老家， 考进了县里的事业单位。",
+    "后来我辞职回到了老家考进了县里的事业单位。",
+    "后来我辞职回到了老家, 考进了县里的事业单位。！"
+  ]) {
+    assert.deepEqual(verifyDualTransition({ from: "a", to: "b", summary,
+      from_evidence: from, to_evidence: candidate }, from + to, outline),
+    { from: "a", to: "b", summary, evidence: null, from_evidence: from, to_evidence: to }, candidate);
+  }
+  const wrongWord = { from: "a", to: "b", summary, from_evidence: from,
+    to_evidence: "后来我辞职回到了老家，考进了县里的国有企业。" };
+  assert.equal(verifyDualTransition(wrongWord, from + to, outline), null);
+});
+
+test("改道用对齐器恢复标点后仍拒收跳过否定词的片段", () => {
+  const from = "我之前在上海做了三年产品经理,每天加班到很晚,身体越来越差。";
+  const to = "我并没有 搬回老家,继续做原来的工作。";
+  const raw = { from: "a", to: "b", summary: "从上海搬回老家", from_evidence: from,
+    to_evidence: "搬回老家，继续做原来的工作" };
+  assert.equal(verifyDualTransition(raw, from + to, outline), null);
+});
+
 test("旧图谱条件和变数丢弃删掉否定词后才找到的次优证据", () => {
   const text = "我读博第二年开始跟师兄一起写论文，当时每周需要交一篇阅读笔记。";
   const negative = "我并不---信任这位导师，组里很多事情他都交给师兄师姐拿主意。";
@@ -204,6 +230,20 @@ test("改道拒绝三段中任何跳过同小句否定词的证据", () => {
   assert.equal(verifyDualTransition({ ...raw, evidence: cases[0][1] }, from + to + split, outline), null);
 });
 
+test("改道逐词拒收每一个被跳过的否定词", () => {
+  const from = "我在上海做了四年软件开发。";
+  const raw = { from: "a", to: "b", summary: "从上海搬回老家发展", from_evidence: from,
+    to_evidence: "搬回老家发展" };
+  for (const word of [
+    "并没", "并未", "并不", "并非", "没有", "没能", "没打算", "没想", "没考虑", "不打算", "不想", "不是",
+    "从未", "从没", "从来没", "从来不", "未曾", "不曾", "绝不", "决不", "不会", "无法", "没法", "不敢",
+    "没敢", "舍不得", "没舍得"
+  ]) {
+    const sentence = `那几年我${word} 搬回老家发展。`;
+    assert.equal(verifyDualTransition(raw, from + sentence, outline), null, sentence);
+  }
+});
+
 test("改道保留未跳过否定词的三个片段并补齐整句", () => {
   const from = "我在上海做了四年软件开发。";
   const raw = { from: "a", to: "b", summary: "从上海搬回老家", from_evidence: from };
@@ -230,6 +270,16 @@ test("改道用只解码一次的摘要同时匹配片段与扩句", () => {
   const expected = { ...raw, evidence: null, from_evidence: from, to_evidence: onceDecoded };
   assert.deepEqual(verifyDualTransition(raw, rawPrefix + from + to, outline), expected);
   assert.deepEqual(verifyDualTransition(expected, rawPrefix + from + to, outline), expected);
+});
+
+test("改道的标点对齐使用只解码一次的摘要和原文位置", () => {
+  const prefix = "我整理档案时看到 &amp;amp;amp; 的旧写法。";
+  const from = "我在上海做了四年软件开发。";
+  const to = "后来辞职回老家成了中学老师,讲义上又遇到了&amp;amp;amp;的旧写法。";
+  const raw = { from: "a", to: "b", summary: "从上海搬回老家任教", from_evidence: from,
+    to_evidence: "辞职回老家成了中学老师，讲义上又遇到了&amp;amp;的旧写法" };
+  const expected = "后来辞职回老家成了中学老师,讲义上又遇到了&amp;amp;的旧写法。";
+  assert.equal(verifyDualTransition(raw, prefix + from + to, outline)?.to_evidence, expected);
 });
 
 test("三个预置路口复制卡片后连续合并两次仍原样保留改道", async () => {

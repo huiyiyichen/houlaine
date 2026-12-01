@@ -144,10 +144,10 @@ function trimmedSpan(norm, start, end) {
   return { start, end };
 }
 
-function verifiedSpan(rawExcerpt, norm, span, minimum, maxLength) {
+function verifiedSpan(source, norm, span, minimum, maxLength, alreadyPlain) {
   const text = norm.slice(span.start, span.end);
   const length = Array.from(text).length;
-  return length >= minimum && length <= maxLength && verifiedQuote(rawExcerpt, text, minimum) === text
+  return length >= minimum && length <= maxLength && verifiedQuote(source, text, minimum, { alreadyPlain }) === text
     ? { text, span }
     : null;
 }
@@ -162,9 +162,9 @@ function adjacentContext(norm, boundaries, { start, end }) {
   };
 }
 
-function align(rawExcerpt, candidateQuote, { minimum, maxLength, expandSentence }, includeContext) {
-  const norm = plainExcerpt(rawExcerpt);
-  const candidate = plainExcerpt(candidateQuote);
+function align(rawExcerpt, candidateQuote, { minimum, maxLength, expandSentence, alreadyPlain = false }, includeContext) {
+  const norm = alreadyPlain ? rawExcerpt : plainExcerpt(rawExcerpt);
+  const candidate = alreadyPlain ? candidateQuote : plainExcerpt(candidateQuote);
   if (!norm || !candidate || maxLength < minimum) return null;
 
   const cleaned = cleanModelQuote(candidate);
@@ -178,11 +178,11 @@ function align(rawExcerpt, candidateQuote, { minimum, maxLength, expandSentence 
       const added = expanded.end - expanded.start - (span.end - span.start);
       const extensionLimit = Math.min(48, Math.ceil((span.end - span.start) * 0.55));
       if (added > 0 && added <= extensionLimit) {
-        const result = verifiedSpan(rawExcerpt, norm, expanded, minimum, maxLength);
+        const result = verifiedSpan(rawExcerpt, norm, expanded, minimum, maxLength, alreadyPlain);
         if (result) return result;
       }
     }
-    return verifiedSpan(rawExcerpt, norm, span, minimum, maxLength);
+    return verifiedSpan(rawExcerpt, norm, span, minimum, maxLength, alreadyPlain);
   };
 
   let result;
@@ -206,6 +206,6 @@ export function alignQuote(rawExcerpt, candidateQuote, options = {}) {
 }
 
 export function alignEvidence(rawExcerpt, candidateEvidence, options = {}) {
-  const { minimum = 10, maxLength = 220, expandSentence = false } = options;
-  return align(rawExcerpt, candidateEvidence, { minimum, maxLength, expandSentence }, false);
+  const { minimum = 10, maxLength = 220, expandSentence = false, alreadyPlain = false } = options;
+  return align(rawExcerpt, candidateEvidence, { minimum, maxLength, expandSentence, alreadyPlain }, false);
 }
