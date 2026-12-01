@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
 import { describe, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { AI_ROLES, SELF_VOICE_PROBLEMS } from "./ai-roles.js";
 import { runDebate } from "./debate.js";
 import { boundaries } from "./risk.js";
 import { plainExcerpt, sentenceAligned } from "./verify.js";
@@ -225,6 +227,7 @@ function createScriptedLlm(handlers) {
   let replyPeak = 0;
 
   function classify(input) {
+    if (input?.rewrite) return "rewrite";
     if (input.path === "a") return Object.hasOwn(input, "ownOpenPoints") ? "a-reply" : "a-open";
     if (input.path === "b") return Object.hasOwn(input, "ownOpenPoints") ? "b-reply" : "b-open";
     return calls.some((call) => call.stage === "c-ask") ? "c-verdict" : "c-ask";
@@ -475,7 +478,7 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
     assert.deepEqual(verdict, {
       type: "verdict",
       lean: "b",
-      sentence: "按你说的情况，我更倾向去工作这条路，主要因为沈默入职后能较快给家里打钱，而材料组延毕和退博风险高。",
+      sentence: `按你说的情况，${AI_ROLES.judge}更倾向去工作这条路，主要因为沈默入职后能较快给家里打钱，而材料组延毕和退博风险高。`,
       refs: ["card-b1", "card-b2-switch"],
       reasons: [
         {
@@ -588,8 +591,11 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
       for (const badToken of ["ALTERED_RETURN_TEXT_999", "INJECTED_UNKNOWN_ITEM_999", "card-b-unused"]) {
         assert.equal(serializedEvents.includes(badToken), false, `事件不应出现 guard 回传篡改内容: ${badToken}`);
       }
-      for (const call of llm.calls.filter((c) => c.stage !== "b-open" && c.stage !== "b-reply")) {
+      for (const call of llm.calls.filter((c) => c.stage === "a-open" || c.stage === "a-reply")) {
         assert.equal(JSON.stringify(call.input).includes("card-b-unused"), false, `${call.stage} 不应出现篡改的 refs`);
+      }
+      for (const call of llm.calls.filter((c) => c.stage === "c-ask" || c.stage === "c-verdict")) {
+        assert.equal(JSON.stringify(call.input.turns).includes("card-b-unused"), false, `${call.stage} 的 turns 不应出现篡改的 refs`);
       }
       assert.equal(serializedInputs.includes("ALTERED_RETURN_TEXT_999"), false);
       assert.equal(serializedInputs.includes("INJECTED_UNKNOWN_ITEM_999"), false);
@@ -597,7 +603,7 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
       assert.equal(events[0].points[0].text, "走读博这条路的林远换对方向后顺利毕业拿到高校岗位，长期节奏稳。");
       assert.deepEqual(events[0].points[0].refs, ["card-a1"]);
       const verdict = assertSingleVerdict(events, { failed: false });
-      assert.equal(verdict.sentence, "按你说的情况，我更倾向去工作这条路，主要因为沈默入职后能较快给家里打钱，而材料组延毕和退博风险高。");
+      assert.equal(verdict.sentence, `按你说的情况，${AI_ROLES.judge}更倾向去工作这条路，主要因为沈默入职后能较快给家里打钱，而材料组延毕和退博风险高。`);
       assert.deepEqual(verdict.refs, ["card-b1", "card-b2-switch"]);
       assert.equal(verdict.flipIf, "如果打听清楚导师经费充足、毕业记录稳且家里不急用钱，就反过来。");
       assert.equal(verdict.checkFirst, "先找目标课题组近两届在读博士私聊，问清经费和毕业年限。");
@@ -641,12 +647,15 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
         assert.equal(serializedInputs.includes(badToken), false, `后续模型输入不应出现原地修改内容: ${badToken}`);
       }
       assert.equal(serializedEvents.includes("card-a-unused"), false, "事件不应出现原地改写的 refs");
-      for (const call of llm.calls.filter((c) => c.stage === "c-ask" || c.stage === "c-verdict")) {
+      for (const call of llm.calls.filter((c) => c.stage === "b-open" || c.stage === "b-reply")) {
         assert.equal(JSON.stringify(call.input).includes("card-a-unused"), false, `${call.stage} 不应看到原地改写的 card-a-unused`);
+      }
+      for (const call of llm.calls.filter((c) => c.stage === "c-ask" || c.stage === "c-verdict")) {
+        assert.equal(JSON.stringify(call.input.turns).includes("card-a-unused"), false, `${call.stage} 的 turns 不应看到原地改写的 card-a-unused`);
       }
 
       const verdict = assertSingleVerdict(events, { failed: false });
-      assert.equal(verdict.sentence, "按你说的情况，我更倾向去工作这条路，主要因为沈默入职后能较快给家里打钱，而材料组延毕和退博风险高。");
+      assert.equal(verdict.sentence, `按你说的情况，${AI_ROLES.judge}更倾向去工作这条路，主要因为沈默入职后能较快给家里打钱，而材料组延毕和退博风险高。`);
       assert.deepEqual(verdict.refs, ["card-b1", "card-b2-switch"]);
     }
 
@@ -878,7 +887,7 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
     }
   });
 
-  test("提问按接收方限定 scope：只含该边开场引用卡和两条路换路卡，跨路非换路卡原样送检并被丢弃", async () => {
+  test("提问按接收方限定 scope：含该边全路卡和两条路换路卡（含开场未引用本路卡），跨路非换路卡原样送检并被丢弃", async () => {
     const journey = makeFixtureJourney();
     const handlers = makeHappyHandlers();
     handlers["a-open"] = async () => ({
@@ -890,8 +899,7 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
     handlers["c-ask"] = async () => ({
       points: [
         { to: "a", text: "越界点到b路非换路卡 ASK_OOS_A_B1", refs: ["card-b1"] },
-        { to: "a", text: "越界点到a路未引用卡 ASK_OOS_A_A2", refs: ["card-a2"] },
-        { to: "a", text: "林远靠换方向毕业，但两条换路经历风险不同，怎么提前核实？", refs: ["card-a1", "card-a-switch", "card-b2-switch"] },
+        { to: "a", text: "开场没提周宁断经费延毕且改道风险高，怎么提前核实？", refs: ["card-a2", "card-a-switch", "card-b2-switch"] },
         { to: "b", text: "越界点到a路非换路卡 ASK_OOS_B_A1", refs: ["card-a1"] },
         { to: "b", text: "沈默靠加班涨薪，但许明两年后又返校读博，能避免卡学历吗？", refs: ["card-b1", "card-a-switch", "card-b2-switch"] }
       ]
@@ -911,25 +919,25 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
 
     assert.equal(guard.calls.length, 4);
     const askItems = new Map(guard.calls[1].items.map((item) => [item.id, item]));
-    const expectedScopeA = ["card-a-switch", "card-a1", "card-b2-switch"];
-    const expectedScopeB = ["card-a-switch", "card-b1", "card-b2-switch"];
+    const expectedScopeA = ["card-a-switch", "card-a-unused", "card-a1", "card-a2", "card-b2-switch"];
+    const expectedScopeB = ["card-a-switch", "card-b-unused", "card-b1", "card-b2-switch"];
 
-    for (const id of ["ask-0", "ask-1", "ask-2"]) {
-      assert.deepEqual([...askItems.get(id).scope].sort(), expectedScopeA, `${id} (to=a) 的 scope 应仅含 a 开场引用卡 + 两条路换路卡`);
+    for (const id of ["ask-0", "ask-1"]) {
+      assert.deepEqual([...askItems.get(id).scope].sort(), expectedScopeA, `${id} (to=a) 的 scope 应含 a 路全部卡 + 两条路换路卡`);
     }
-    for (const id of ["ask-3", "ask-4"]) {
-      assert.deepEqual([...askItems.get(id).scope].sort(), expectedScopeB, `${id} (to=b) 的 scope 应仅含 b 开场引用卡 + 两条路换路卡`);
+    for (const id of ["ask-2", "ask-3"]) {
+      assert.deepEqual([...askItems.get(id).scope].sort(), expectedScopeB, `${id} (to=b) 的 scope 应含 b 路全部卡 + 两条路换路卡`);
     }
 
     assert.deepEqual(askItems.get("ask-0").refs, ["card-b1"]);
-    assert.deepEqual(askItems.get("ask-1").refs, ["card-a2"]);
-    assert.deepEqual(askItems.get("ask-3").refs, ["card-a1"]);
+    assert.deepEqual(askItems.get("ask-1").refs, ["card-a2", "card-a-switch", "card-b2-switch"]);
+    assert.deepEqual(askItems.get("ask-2").refs, ["card-a1"]);
 
     const serializedEvents = JSON.stringify(events);
     const afterAskInputs = JSON.stringify(
       llm.calls.filter((c) => c.stage === "a-reply" || c.stage === "b-reply" || c.stage === "c-verdict").map((c) => c.input)
     );
-    for (const marker of ["ASK_OOS_A_B1", "ASK_OOS_A_A2", "ASK_OOS_B_A1"]) {
+    for (const marker of ["ASK_OOS_A_B1", "ASK_OOS_B_A1"]) {
       assert.equal(serializedEvents.includes(marker), false, `越界提问不应上屏: ${marker}`);
       assert.equal(afterAskInputs.includes(marker), false, `越界提问不应进后续输入: ${marker}`);
     }
@@ -942,8 +950,8 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
       points: [
         {
           to: "a",
-          text: "林远靠换方向毕业，但两条换路经历风险不同，怎么提前核实？",
-          refs: ["card-a1", "card-a-switch", "card-b2-switch"]
+          text: "开场没提周宁断经费延毕且改道风险高，怎么提前核实？",
+          refs: ["card-a2", "card-a-switch", "card-b2-switch"]
         },
         {
           to: "b",
@@ -958,8 +966,8 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
     const bReplyCall = llm.calls.find((c) => c.stage === "b-reply");
     assert.deepEqual(aReplyCall.input.questionsForMe, [
       {
-        text: "林远靠换方向毕业，但两条换路经历风险不同，怎么提前核实？",
-        refs: ["card-a1", "card-a-switch", "card-b2-switch"]
+        text: "开场没提周宁断经费延毕且改道风险高，怎么提前核实？",
+        refs: ["card-a2", "card-a-switch", "card-b2-switch"]
       }
     ]);
     assert.deepEqual(aReplyCall.input.raisedCards.map((c) => ({ id: c.id, switched: c.switched })), [
@@ -986,7 +994,7 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
       {
         lean: "a",
         because: "林远换方向后拿到高校岗，节奏符合你的目标 MARK_BECAUSE_A_301",
-        expectedSentence: "按你说的情况，我更倾向读博这条路，主要因为林远换方向后拿到高校岗，节奏符合你的目标 MARK_BECAUSE_A_301。",
+        expectedSentence: `按你说的情况，${AI_ROLES.judge}更倾向读博这条路，主要因为林远换方向后拿到高校岗，节奏符合你的目标 MARK_BECAUSE_A_301。`,
         refs: ["card-a1", "card-a-switch"],
         reasons: [{ text: "林远换方向后顺利拿到高校岗位，节奏更稳。", refs: ["card-a1"] }],
         flipIf: "如果家里急需现金流且课题组经费不稳，就反过来。",
@@ -995,7 +1003,7 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
       {
         lean: "b",
         because: "沈默入职快攒钱，而材料组延毕风险高 MARK_BECAUSE_B_302！",
-        expectedSentence: "按你说的情况，我更倾向去工作这条路，主要因为沈默入职快攒钱，而材料组延毕风险高 MARK_BECAUSE_B_302！",
+        expectedSentence: `按你说的情况，${AI_ROLES.judge}更倾向去工作这条路，主要因为沈默入职快攒钱，而材料组延毕风险高 MARK_BECAUSE_B_302！`,
         refs: ["card-b1", "card-b2-switch"],
         reasons: [{ text: "沈默第三年攒下首付并升职，现金流更快落地。", refs: ["card-b1"] }],
         flipIf: "如果打听清楚导师经费充足且家里不急用钱，就反过来。",
@@ -1076,7 +1084,7 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
       const verdict = assertSingleVerdict(events, { failed: false });
       assert.equal(
         verdict.sentence,
-        "按你说的情况，我更倾向申请海外全奖博士这条路，主要因为林远换方向后拿到高校岗，节奏与你的规划相符."
+        `按你说的情况，${AI_ROLES.judge}更倾向申请海外全奖博士这条路，主要因为林远换方向后拿到高校岗，节奏与你的规划相符.`
       );
       assert.equal(verdict.sentence.endsWith(".。"), false, "末尾已有英文句点 . 不应再补中文句号");
 
@@ -1152,7 +1160,7 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
       assert.equal(guard.calls.length, 4, `合法 because 应送入结论阶段 guard: ${allowedBecause}`);
       const verdict = assertSingleVerdict(events, { failed: false });
       assert.equal(verdict.lean, "a");
-      assert.equal(verdict.sentence, `按你说的情况，我更倾向读博这条路，主要因为${allowedBecause}。`);
+      assert.equal(verdict.sentence, `按你说的情况，${AI_ROLES.judge}更倾向读博这条路，主要因为${allowedBecause}。`);
     }
 
     // 5) because 清理后超过 70 字 -> 送检前直接判 verdict failed，不调结论阶段 guard
@@ -1290,11 +1298,11 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
     const journey = makeFixtureJourney();
     const rawOutOfScopeOpenA = ["card-b1", "card-a1", "card-b1", "card-nonexistent"];
     const rawOutOfScopeOpenB = ["card-a1"];
-    const rawOutOfScopeAsk = ["card-a-unused"];
+    const rawOutOfScopeAsk = ["card-b-unused"];
     const rawOutOfScopeReplyA = ["card-b1"];
     const rawUnraisedSwitchReplyA = ["card-b2-switch"];
     const rawOutOfScopeReplyB = ["card-a1"];
-    const rawOutOfScopeVerdict = ["card-b-unused", "card-b1"];
+    const rawOutOfScopeVerdict = ["card-nonexistent", "card-b1"];
 
     const handlers = makeHappyHandlers();
     handlers["a-open"] = async () => ({
@@ -1404,16 +1412,20 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
     ]);
     assert.equal(bReplyCall.input.cards.some((c) => c.id === "card-a-switch"), false, "对面换路卡应单独放 raisedCards，不应混进本路 cards");
 
-    // c 只看到两条路的换路卡和已通过核对的引用卡，不含未引用非改道卡
+    // 看山（c）看到两条路上的全部卡：换路卡在 switchCards，其余按路在 cardsByPath.a / cardsByPath.b
     for (const call of llm.calls.filter((c) => c.stage === "c-ask" || c.stage === "c-verdict")) {
-      const serialized = JSON.stringify(call.input);
-      assert.equal(serialized.includes("card-a-switch"), true);
-      assert.equal(serialized.includes("card-b2-switch"), true);
-      assert.equal(serialized.includes("card-a1"), true);
-      assert.equal(serialized.includes("card-b1"), true);
-      for (const forbidden of ["card-a2", "card-a-unused", "card-b-unused"]) {
-        assert.equal(serialized.includes(forbidden), false, `发给 c (${call.stage}) 不应含未引用非改道卡: ${forbidden}`);
-      }
+      assert.deepEqual(
+        call.input.switchCards.map((c) => c.id).sort(),
+        ["card-a-switch", "card-b2-switch"]
+      );
+      assert.deepEqual(
+        call.input.cardsByPath.a.map((c) => c.id).sort(),
+        ["card-a-unused", "card-a1", "card-a2"]
+      );
+      assert.deepEqual(
+        call.input.cardsByPath.b.map((c) => c.id).sort(),
+        ["card-b-unused", "card-b1"]
+      );
     }
 
     // 2) 回应调用收到的 ownOpenPoints 和 questionsForMe（含原样 refs）必须正好是通过核对的那些
@@ -1442,7 +1454,10 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
     assert.deepEqual(openGuardItems.get("open-b-0").refs, rawOutOfScopeOpenB);
 
     const askGuardItems = new Map(guard.calls[1].items.map((item) => [item.id, item]));
-    assert.deepEqual([...askGuardItems.get("ask-0").scope].sort(), ["card-a-switch", "card-a1", "card-b2-switch"]);
+    assert.deepEqual(
+      [...askGuardItems.get("ask-0").scope].sort(),
+      ["card-a-switch", "card-a-unused", "card-a1", "card-a2", "card-b2-switch"]
+    );
     assert.deepEqual(askGuardItems.get("ask-0").refs, rawOutOfScopeAsk);
 
     const replyGuardItems = new Map(guard.calls[2].items.map((item) => [item.id, item]));
@@ -1458,7 +1473,7 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
     const verdictGuardItems = new Map(guard.calls[3].items.map((item) => [item.id, item]));
     assert.deepEqual(
       [...verdictGuardItems.get("verdict-reason-0").scope].sort(),
-      ["card-a-switch", "card-a1", "card-b1", "card-b2-switch"]
+      ["card-a-switch", "card-a-unused", "card-a1", "card-a2", "card-b-unused", "card-b1", "card-b2-switch"]
     );
     assert.deepEqual(verdictGuardItems.get("verdict-reason-0").refs, rawOutOfScopeVerdict);
 
@@ -1620,7 +1635,7 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
     }
   });
 
-  test("本路有效但没过核对的开场发言不能把依据卡带进较真的人的任何输入和提问 scope", async () => {
+  test("本路有效但没过核对的开场发言不能进入看山的 turns，且提问 scope 仍按路隔离对面非换路卡", async () => {
     const journey = makeFixtureJourney();
     const handlers = makeHappyHandlers();
     handlers["a-open"] = async () => ({
@@ -1662,28 +1677,29 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
 
     await runDebate({ journey, doubt: "读博还是工作", llm, guard, onEvent: (e) => events.push(e) });
 
-    // c-ask 和 c-verdict 的任何输入里都绝不能出现 card-b-unused 和 card-a-unused
+    // c-ask 和 c-verdict 的 turns 里绝不能出现被丢开的发言和引用；同时 cardsByPath 仍给全卡
     const judgeCalls = llm.calls.filter((c) => c.stage === "c-ask" || c.stage === "c-verdict");
     assert.equal(judgeCalls.length, 2);
     for (const call of judgeCalls) {
       const serialized = JSON.stringify(call.input);
-      assert.equal(serialized.includes("card-b-unused"), false, `${call.stage} 不应出现被丢 b 开场引用的 card-b-unused`);
-      assert.equal(serialized.includes("乙未引用赵八"), false, `${call.stage} 不应出现 card-b-unused 的作者`);
-      assert.equal(serialized.includes("card-a-unused"), false, `${call.stage} 不应出现被丢 a 开场引用的 card-a-unused`);
-      assert.equal(serialized.includes("甲未引用陈七"), false, `${call.stage} 不应出现 card-a-unused 的作者`);
+      const serializedTurns = JSON.stringify(call.input.turns);
       assert.equal(serialized.includes("DROP_VALID_OPEN_B"), false);
       assert.equal(serialized.includes("DROP_VALID_OPEN_A"), false);
-      assert.equal(call.input.citedCards.some((card) => card.id === "card-b-unused"), false);
-      assert.equal(call.input.citedCards.some((card) => card.id === "card-a-unused"), false);
+      assert.equal(serializedTurns.includes("card-b-unused"), false, `${call.stage} 的 turns 不应出现被丢 b 开场引用的 card-b-unused`);
+      assert.equal(serializedTurns.includes("card-a-unused"), false, `${call.stage} 的 turns 不应出现被丢 a 开场引用的 card-a-unused`);
+      assert.equal(call.input.cardsByPath.a.some((card) => card.id === "card-a-unused"), true);
+      assert.equal(call.input.cardsByPath.b.some((card) => card.id === "card-b-unused"), true);
     }
 
-    // 提问和结论阶段送检的 scope 也不得包含 card-b-unused / card-a-unused
+    // 提问 scope 仍隔离对面非换路卡；结论 scope 含全部卡
     const askItems = new Map(guard.calls[1].items.map((item) => [item.id, item]));
-    assert.equal(askItems.get("ask-0").scope.includes("card-a-unused"), false);
-    assert.equal(askItems.get("ask-1").scope.includes("card-b-unused"), false);
+    assert.equal(askItems.get("ask-0").scope.includes("card-a-unused"), true);
+    assert.equal(askItems.get("ask-0").scope.includes("card-b-unused"), false);
+    assert.equal(askItems.get("ask-1").scope.includes("card-b-unused"), true);
+    assert.equal(askItems.get("ask-1").scope.includes("card-a-unused"), false);
     const verdictSentenceItem = guard.calls[3].items.find((item) => item.id === "verdict-sentence");
-    assert.equal(verdictSentenceItem.scope.includes("card-a-unused"), false);
-    assert.equal(verdictSentenceItem.scope.includes("card-b-unused"), false);
+    assert.equal(verdictSentenceItem.scope.includes("card-a-unused"), true);
+    assert.equal(verdictSentenceItem.scope.includes("card-b-unused"), true);
 
     assertSingleVerdict(events, { failed: false });
   });
@@ -2144,18 +2160,29 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
 
       await runDebate({ journey, doubt: "读博还是工作", llm, guard, onEvent: (e) => events.push(e) });
 
+      const invalidIdsA = ["card-a-bad-empty", "card-a-bad-same"];
+      const invalidIdsB = ["card-b-bad-to-only", "card-b-bad-from-only"];
       for (const call of llm.calls.filter((c) => c.stage === "c-ask" || c.stage === "c-verdict")) {
         const switchIds = call.input.switchCards.map((c) => c.id).sort();
         assert.deepEqual(switchIds, ["card-a-switch", "card-b2-switch"]);
-        const serialized = JSON.stringify(call.input);
         for (const badId of invalidIds) {
-          assert.equal(serialized.includes(badId), false, `${call.stage} 不应把无效换路卡当换路卡纳入: ${badId}`);
+          assert.equal(call.input.switchCards.some((c) => c.id === badId), false, `${call.stage} 不应把无效换路卡放进 switchCards: ${badId}`);
+        }
+        const judgeA = new Map(call.input.cardsByPath.a.map((c) => [c.id, c]));
+        const judgeB = new Map(call.input.cardsByPath.b.map((c) => [c.id, c]));
+        for (const badId of invalidIdsA) {
+          assert.equal(Object.hasOwn(judgeA.get(badId), "transition"), false, `${call.stage} 普通卡不应带 transition: ${badId}`);
+        }
+        for (const badId of invalidIdsB) {
+          assert.equal(Object.hasOwn(judgeB.get(badId), "transition"), false, `${call.stage} 普通卡不应带 transition: ${badId}`);
         }
       }
-      for (const item of guard.calls[1].items) {
-        for (const badId of invalidIds) {
-          assert.equal(item.scope.includes(badId), false, `提问 scope 不应含无效换路卡: ${badId}`);
-        }
+      const askItems = new Map(guard.calls[1].items.map((item) => [item.id, item]));
+      for (const badId of invalidIdsB) {
+        assert.equal(askItems.get("ask-0").scope.includes(badId), false, `给 a 的提问 scope 不应含 b 路无效换路卡: ${badId}`);
+      }
+      for (const badId of invalidIdsA) {
+        assert.equal(askItems.get("ask-1").scope.includes(badId), false, `给 b 的提问 scope 不应含 a 路无效换路卡: ${badId}`);
       }
 
       const aOpenCards = new Map(llm.calls.find((c) => c.stage === "a-open").input.cards.map((c) => [c.id, c]));
@@ -2461,7 +2488,7 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
       }
     };
 
-    // 1) 路名 24 字 + 恰好 70 字 because（以及前后带空白清理后 70 字）-> 拼出 114 字整句，maxChars=114，通过核对
+    // 1) 路名 24 字 + 恰好 70 字 because（以及前后带空白清理后 70 字）-> 拼出 115 字整句，maxChars=115，通过核对
     for (const rawBecause of [because70, `  ${because70}  `]) {
       const handlers = makeHappyHandlers();
       handlers["c-verdict"] = async () => ({
@@ -2479,10 +2506,10 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
       await runDebate({ journey: longPathJourney, doubt: "读博还是工作", llm, guard, onEvent: (e) => events.push(e) });
 
       assert.equal(guard.calls.length, 4, "路名 24 字配清理后 70 字 because 应正常送检");
-      const expectedSentence = `按你说的情况，我更倾向${pathAName24}这条路，主要因为${because70}。`;
+      const expectedSentence = `按你说的情况，${AI_ROLES.judge}更倾向${pathAName24}这条路，主要因为${because70}。`;
       const sentenceItem = guard.calls[3].items.find((item) => item.id === "verdict-sentence");
       assert.equal(sentenceItem.text, expectedSentence);
-      assert.equal(Array.from(sentenceItem.text).length, 114);
+      assert.equal(Array.from(sentenceItem.text).length, 115);
       assert.equal(sentenceItem.maxChars, Array.from(expectedSentence).length);
       const verdict = assertSingleVerdict(events, { failed: false });
       assert.equal(verdict.sentence, expectedSentence);
@@ -2656,7 +2683,7 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
       await runDebate({ journey, doubt: "读博还是工作", llm, guard, onEvent: (e) => events.push(e) });
       assert.equal(guard.calls.length, 4, `含 6 字及以上引号原话的 because 应送去核对: ${because}`);
       const verdict = assertSingleVerdict(events, { failed: false });
-      assert.equal(verdict.sentence, `按你说的情况，我更倾向读博这条路，主要因为${because}。`);
+      assert.equal(verdict.sentence, `按你说的情况，${AI_ROLES.judge}更倾向读博这条路，主要因为${because}。`);
     }
 
     // 2) 引号里少于 6 个字（5 字边界）不去掉 + 引号外自己表态 -> 仍命中立场初筛，送检前判 verdict failed
@@ -2741,7 +2768,7 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
     assertSingleVerdict(events, { failed: false });
   });
 
-  test("只被拒掉的回应引用的本路卡不能进结论 citedCards 和结论句 scope", async () => {
+  test("被拒掉的回应发言不能进入看山的结论 turns（同时看山仍能看到全部卡）", async () => {
     const journey = makeFixtureJourney();
     const handlers = makeHappyHandlers();
     handlers["a-open"] = async () => ({
@@ -2777,16 +2804,19 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
 
     const verdictCall = llm.calls.find((c) => c.stage === "c-verdict");
     assert.ok(verdictCall);
-    assert.equal(verdictCall.input.citedCards.some((card) => card.id === "card-a-unused"), false, "仅被拒掉的甲回应引用的卡不能进结论 citedCards");
-    assert.equal(verdictCall.input.citedCards.some((card) => card.id === "card-b-unused"), false, "仅被拒掉的乙回应引用的卡不能进结论 citedCards");
     const serializedVerdictInput = JSON.stringify(verdictCall.input);
-    for (const forbidden of ["card-a-unused", "card-b-unused", "DROP_VALID_REPLY_A", "DROP_VALID_REPLY_B"]) {
-      assert.equal(serializedVerdictInput.includes(forbidden), false, `结论输入不应包含被拒回应的内容或独引卡: ${forbidden}`);
+    const serializedVerdictTurns = JSON.stringify(verdictCall.input.turns);
+    for (const forbidden of ["DROP_VALID_REPLY_A", "DROP_VALID_REPLY_B"]) {
+      assert.equal(serializedVerdictInput.includes(forbidden), false, `结论输入不应包含被拒回应的内容: ${forbidden}`);
     }
+    assert.equal(serializedVerdictTurns.includes("card-a-unused"), false, "被拒甲回应的引用不应进入结论 turns");
+    assert.equal(serializedVerdictTurns.includes("card-b-unused"), false, "被拒乙回应的引用不应进入结论 turns");
+    assert.equal(verdictCall.input.cardsByPath.a.some((card) => card.id === "card-a-unused"), true, "看山结论输入应含全部甲路卡");
+    assert.equal(verdictCall.input.cardsByPath.b.some((card) => card.id === "card-b-unused"), true, "看山结论输入应含全部乙路卡");
 
     const verdictSentenceItem = guard.calls[3].items.find((item) => item.id === "verdict-sentence");
-    assert.equal(verdictSentenceItem.scope.includes("card-a-unused"), false, "仅被拒掉的甲回应引用的卡不能进结论句 scope");
-    assert.equal(verdictSentenceItem.scope.includes("card-b-unused"), false, "仅被拒掉的乙回应引用的卡不能进结论句 scope");
+    assert.equal(verdictSentenceItem.scope.includes("card-a-unused"), true, "结论句 scope 应含全部卡");
+    assert.equal(verdictSentenceItem.scope.includes("card-b-unused"), true, "结论句 scope 应含全部卡");
 
     assertSingleVerdict(events, { failed: false });
   });
@@ -2854,14 +2884,18 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
           call.input.switchCards.map((c) => c.id).sort(),
           ["card-a-switch", "card-b2-switch"]
         );
-        const serialized = JSON.stringify(call.input);
-        assert.equal(serialized.includes("card-a-bad-from-c"), false, `${call.stage} 不应把 {from:"c",to:"a"} 纳入换路卡`);
-        assert.equal(serialized.includes("card-b-bad-to-c"), false, `${call.stage} 不应把 {from:"b",to:"c"} 纳入换路卡`);
+        const judgeA = call.input.cardsByPath.a.find((c) => c.id === "card-a-bad-from-c");
+        const judgeB = call.input.cardsByPath.b.find((c) => c.id === "card-b-bad-to-c");
+        assert.ok(judgeA, `${call.stage} 应将 {from:"c",to:"a"} 按普通甲路卡给看山`);
+        assert.ok(judgeB, `${call.stage} 应将 {from:"b",to:"c"} 按普通乙路卡给看山`);
+        assert.equal(Object.hasOwn(judgeA, "transition"), false);
+        assert.equal(Object.hasOwn(judgeB, "transition"), false);
+        assert.deepEqual(judgeA.quotes, ["起点是c的换路卡原话内容。"]);
+        assert.deepEqual(judgeB.quotes, ["终点是c的换路卡原话内容。"]);
       }
-      for (const item of guard.calls[1].items) {
-        assert.equal(item.scope.includes("card-a-bad-from-c"), false, "提问 scope 不应含 {from:\"c\",to:\"a\"}");
-        assert.equal(item.scope.includes("card-b-bad-to-c"), false, "提问 scope 不应含 {from:\"b\",to:\"c\"}");
-      }
+      const askItems = new Map(guard.calls[1].items.map((item) => [item.id, item]));
+      assert.equal(askItems.get("ask-0").scope.includes("card-b-bad-to-c"), false, "给 a 的提问 scope 不应含 b 路 {from:\"b\",to:\"c\"}");
+      assert.equal(askItems.get("ask-1").scope.includes("card-a-bad-from-c"), false, "给 b 的提问 scope 不应含 a 路 {from:\"c\",to:\"a\"}");
 
       const aOpenCards = new Map(llm.calls.find((c) => c.stage === "a-open").input.cards.map((c) => [c.id, c]));
       const bOpenCards = new Map(llm.calls.find((c) => c.stage === "b-open").input.cards.map((c) => [c.id, c]));
@@ -2898,6 +2932,934 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
       assert.equal(replyAItem.scope.includes("card-b-bad-to-c"), false, "{from:\"b\",to:\"c\"} 不应进入 a 回应 scope");
       assert.equal(replyBItem.scope.includes("card-a-bad-from-c"), false, "{from:\"c\",to:\"a\"} 不应进入 b 回应 scope");
       assertSingleVerdict(events, { failed: false });
+    }
+  });
+});
+
+describe("BE-2b：看山当裁判、看得到全部、角色名、ctx.labels 与自称违规重写一次", () => {
+  test("1. 看山两次调用收到全部卡（含没被参谋引用也没换过路的卡），结论 scope 是全部卡且能引用它", async () => {
+    const journey = makeFixtureJourney();
+    // 额外放一张明确没被任何参谋引用、也没换过路的卡
+    journey.cards.push({
+      id: "card-a-silent-darkhorse",
+      path: "a",
+      author: "甲默默无闻王九",
+      role: "材料博士毕业生",
+      year: 2024,
+      text: "这张卡既没换过路也没被任何参谋提起，讲的是跨校联合培养能避开原课题组经费风险。",
+      event: { quote: "跨校联合培养避开了原课题组经费风险。" },
+      later: { quote: "按期拿到博士学位后进了国企研究院。" }
+    });
+
+    const handlers = makeHappyHandlers();
+    // a-open 只引 card-a1，b-open 只引 card-b1，两边和回应都绝不引用 card-a-silent-darkhorse 和 card-b-unused
+    handlers["a-open"] = async () => ({
+      points: [{ text: "林远换方向后顺利毕业拿到高校岗位。", refs: ["card-a1"] }]
+    });
+    handlers["b-open"] = async () => ({
+      points: [{ text: "沈默进厂第三年攒下首付并稳住节奏。", refs: ["card-b1"] }]
+    });
+    handlers["c-ask"] = async () => ({
+      points: [
+        { to: "a", text: "林远换方向才顺利毕业，提问者怎么确认导师愿意放行？", refs: ["card-a1"] },
+        { to: "b", text: "沈默第一年加班很狠，提问者能接受这种节奏吗？", refs: ["card-b1"] }
+      ]
+    });
+    handlers["a-reply"] = async () => ({
+      points: [{ text: "进组前问清课题方向和换题空间就能避坑。", refs: ["card-a1"] }]
+    });
+    handlers["b-reply"] = async () => ({
+      points: [{ text: "沈默升职后工作节奏已明显稳住。", refs: ["card-b1"] }]
+    });
+    // 下结论直接引用没被任何参谋引用、也没换过路的 card-a-silent-darkhorse 与 card-b-unused
+    handlers["c-verdict"] = async () => ({
+      lean: "a",
+      because: "王九跨校联培避开经费风险且赵八反映进厂倒班伤身体",
+      refs: ["card-a-silent-darkhorse", "card-b-unused"],
+      reasons: [
+        {
+          text: "参谋没提到的王九靠跨校联培避开了经费风险并按期毕业进研究院。",
+          refs: ["card-a-silent-darkhorse"]
+        },
+        {
+          text: "参谋没提到的赵八在晶圆厂三班倒熬夜伤身体，说明进厂也有隐性代价。",
+          refs: ["card-b-unused"]
+        }
+      ],
+      flipIf: "如果目标学校没有联培渠道且家里急需现金流，就反过来。",
+      checkFirst: "先确认目标课题组是否支持跨校联合培养。"
+    });
+
+    const llm = createScriptedLlm(handlers);
+    const guard = createFakeGuard();
+    const events = [];
+
+    await runDebate({ journey, doubt: "怕延毕也怕倒班伤身体", llm, guard, onEvent: (e) => events.push(e) });
+
+    const expectedAllIds = [
+      "card-a-silent-darkhorse",
+      "card-a-switch",
+      "card-a-unused",
+      "card-a1",
+      "card-a2",
+      "card-b-unused",
+      "card-b1",
+      "card-b2-switch"
+    ];
+
+    // 看山两次调用（提问、下结论）都必须真的收到全部卡：换路卡在 switchCards，其余按路在 cardsByPath 并标明所属路
+    const judgeCalls = llm.calls.filter((c) => c.stage === "c-ask" || c.stage === "c-verdict");
+    assert.equal(judgeCalls.length, 2);
+    for (const call of judgeCalls) {
+      assert.deepEqual(
+        call.input.switchCards.map((c) => c.id).sort(),
+        ["card-a-switch", "card-b2-switch"]
+      );
+      assert.deepEqual(
+        call.input.cardsByPath.a.map((c) => c.id).sort(),
+        ["card-a-silent-darkhorse", "card-a-unused", "card-a1", "card-a2"]
+      );
+      assert.deepEqual(
+        call.input.cardsByPath.b.map((c) => c.id).sort(),
+        ["card-b-unused", "card-b1"]
+      );
+      for (const card of call.input.cardsByPath.a) {
+        assert.equal(card.path, "a");
+        assert.equal(card.pathName, "读博");
+      }
+      for (const card of call.input.cardsByPath.b) {
+        assert.equal(card.path, "b");
+        assert.equal(card.pathName, "去工作");
+      }
+      const darkhorse = call.input.cardsByPath.a.find((c) => c.id === "card-a-silent-darkhorse");
+      assert.equal(darkhorse.author, "甲默默无闻王九");
+      assert.equal(darkhorse.quotes.includes("跨校联合培养避开了原课题组经费风险。"), true);
+    }
+
+    // 结论阶段送检的所有条目 scope 都必须是全部卡
+    for (const item of guard.calls[3].items) {
+      assert.deepEqual([...item.scope].sort(), expectedAllIds, `${item.id} 的 scope 必须是全部卡`);
+    }
+
+    // 结论句和理由都成功引用了没被参谋引用、也没换过路的卡并上屏
+    const verdict = assertSingleVerdict(events, { failed: false });
+    assert.equal(verdict.lean, "a");
+    assert.equal(
+      verdict.sentence,
+      `按你说的情况，${AI_ROLES.judge}更倾向读博这条路，主要因为王九跨校联培避开经费风险且赵八反映进厂倒班伤身体。`
+    );
+    assert.deepEqual(verdict.refs, ["card-a-silent-darkhorse", "card-b-unused"]);
+    assert.deepEqual(
+      verdict.reasons.map((r) => r.refs),
+      [["card-a-silent-darkhorse"], ["card-b-unused"]]
+    );
+  });
+
+  test("2. 提问与回应三种情况：给 a 的问题可引 a 路未引用卡与全部换路卡、引 b 路非换路卡仍丢、a 回应轮仍看不到 b 路非换路卡", async () => {
+    const journey = makeFixtureJourney();
+    const handlers = makeHappyHandlers();
+    // a 开场只引用 card-a1；b 开场只引用 card-b1
+    handlers["a-open"] = async () => ({
+      points: [{ text: "林远换对方向后拿到高校岗位。", refs: ["card-a1"] }]
+    });
+    handlers["b-open"] = async () => ({
+      points: [{ text: "沈默进厂第三年攒下首付稳住节奏。", refs: ["card-b1"] }]
+    });
+    // 提问测试全部情况：
+    // 1) 给 a 引 b 路非换路卡 card-b-unused -> 必须被丢
+    // 2) 给 a 引 a 路开场没引用过的 card-a-unused + 两条换路卡 card-a-switch、card-b2-switch -> 必须通过
+    // 3) 给 b 引 a 路非换路卡 card-a-unused -> 必须被丢
+    // 4) 给 b 引 b 路开场没引用过的 card-b-unused + 两条换路卡 -> 必须通过
+    handlers["c-ask"] = async () => ({
+      points: [
+        { to: "a", text: "越界给a点b路普通卡 DROP_ASK_A_B_UNUSED", refs: ["card-b-unused"] },
+        { to: "a", text: "冷门方向陈七等审稿一整年，加之苏航退学许明返校，读博稳吗？", refs: ["card-a-unused", "card-a-switch", "card-b2-switch"] },
+        { to: "b", text: "越界给b点a路普通卡 DROP_ASK_B_A_UNUSED", refs: ["card-a-unused"] },
+        { to: "b", text: "赵八在晶圆厂倒班伤身体，许明又返校读博，工作这边怎么回应？", refs: ["card-b-unused", "card-a-switch", "card-b2-switch"] }
+      ]
+    });
+    // 回应轮：a 试图引用 b 路普通卡 card-b-unused / card-b1 -> 必须被丢；引用本路 card-a-unused 和被问到的 card-b2-switch -> 通过
+    handlers["a-reply"] = async () => ({
+      points: [
+        { text: "试图越界引用b路普通卡 DROP_REPLY_A_B1", refs: ["card-b1"] },
+        { text: "试图越界引用b路未引用卡 DROP_REPLY_A_B_UNUSED", refs: ["card-b-unused"] },
+        { text: "正面回应陈七审稿周期和苏航退学：选方向前要核查投稿周期。", refs: ["card-a-unused", "card-b2-switch"] }
+      ]
+    });
+    handlers["b-reply"] = async () => ({
+      points: [
+        { text: "试图越界引用a路普通卡 DROP_REPLY_B_A_UNUSED", refs: ["card-a-unused"] },
+        { text: "正面回应赵八倒班和许明返校：可以优先选白班研发支持岗。", refs: ["card-b-unused", "card-a-switch"] }
+      ]
+    });
+
+    const llm = createScriptedLlm(handlers);
+    const guard = createFakeGuard();
+    const events = [];
+
+    await runDebate({ journey, doubt: "读博还是工作", llm, guard, onEvent: (e) => events.push(e) });
+
+    // 验证 ask 事件只保留合法问题，跨路非换路卡问题被丢
+    const askEvent = events.find((e) => e.type === "turn" && e.phase === "ask");
+    assert.deepEqual(askEvent, {
+      type: "turn",
+      speaker: "c",
+      phase: "ask",
+      points: [
+        {
+          to: "a",
+          text: "冷门方向陈七等审稿一整年，加之苏航退学许明返校，读博稳吗？",
+          refs: ["card-a-unused", "card-a-switch", "card-b2-switch"]
+        },
+        {
+          to: "b",
+          text: "赵八在晶圆厂倒班伤身体，许明又返校读博，工作这边怎么回应？",
+          refs: ["card-b-unused", "card-a-switch", "card-b2-switch"]
+        }
+      ]
+    });
+
+    // 验证回应轮隔离规矩不变：a 回应输入里绝对看不到 b 路没换过路的卡（card-b1、card-b-unused），b 同理
+    const aReplyCall = llm.calls.find((c) => c.stage === "a-reply");
+    const bReplyCall = llm.calls.find((c) => c.stage === "b-reply");
+    const aReplyStr = JSON.stringify(aReplyCall.input);
+    const bReplyStr = JSON.stringify(bReplyCall.input);
+    for (const forbidden of ["card-b1", "乙一路沈默", "card-b-unused", "乙未引用赵八", "晶圆厂三班倒"]) {
+      assert.equal(aReplyStr.includes(forbidden), false, `a 回应输入绝不能看到 b 路非换路卡: ${forbidden}`);
+    }
+    for (const forbidden of ["card-a1", "甲一路林远", "card-a2", "甲二路周宁", "card-a-unused", "甲未引用陈七"]) {
+      assert.equal(bReplyStr.includes(forbidden), false, `b 回应输入绝不能看到 a 路非换路卡: ${forbidden}`);
+    }
+    assert.deepEqual(aReplyCall.input.raisedCards.map((c) => c.id), ["card-b2-switch"]);
+    assert.deepEqual(bReplyCall.input.raisedCards.map((c) => c.id), ["card-a-switch"]);
+
+    // 验证越界提问和越界回应都被丢掉、不进事件也不进结论 turns
+    const serializedEvents = JSON.stringify(events);
+    for (const marker of [
+      "DROP_ASK_A_B_UNUSED",
+      "DROP_ASK_B_A_UNUSED",
+      "DROP_REPLY_A_B1",
+      "DROP_REPLY_A_B_UNUSED",
+      "DROP_REPLY_B_A_UNUSED"
+    ]) {
+      assert.equal(serializedEvents.includes(marker), false, `越界条目不应上屏: ${marker}`);
+    }
+    const aReplyEvent = events.find((e) => e.type === "turn" && e.speaker === "a" && e.phase === "reply");
+    assert.deepEqual(aReplyEvent.points, [
+      {
+        text: "正面回应陈七审稿周期和苏航退学：选方向前要核查投稿周期。",
+        refs: ["card-a-unused", "card-b2-switch"]
+      }
+    ]);
+    assertSingleVerdict(events, { failed: false });
+  });
+
+  test("3. 角色名从 ai-roles.js 取、说话规矩齐全，所有提示词与模型数据都不再出现「较真的人」", async () => {
+    const journey = makeFixtureJourney();
+    const handlers = makeHappyHandlers();
+    let openDroppedOnce = false;
+    handlers.rewrite = async ({ input }) => ({
+      items: input.items.map((item) => ({
+        id: item.id,
+        text: "走读博这条路的林远换对方向后拿到高校岗位，长期节奏稳。"
+      }))
+    });
+
+    const llm = createScriptedLlm(handlers);
+    const baseGuard = createFakeGuard();
+    const guard = async (items, ctx) => {
+      if (!openDroppedOnce && items.some((i) => i.id === "open-a-0")) {
+        openDroppedOnce = true;
+        return {
+          kept: items.filter((i) => i.id !== "open-a-0"),
+          dropped: [{ item: items.find((i) => i.id === "open-a-0"), problems: [SELF_VOICE_PROBLEMS.firstPerson] }]
+        };
+      }
+      return baseGuard(items, ctx);
+    };
+
+    const events = [];
+    await runDebate({ journey, doubt: "读博还是工作", llm, guard, onEvent: (e) => events.push(e) });
+
+    assert.equal(llm.calls.length, 7);
+    for (const call of llm.calls) {
+      const combined = JSON.stringify({ instructions: call.instructions, input: call.input });
+      assert.equal(combined.includes("较真的人"), false, `${call.stage} 的提示词和数据都不应再出现「较真的人」`);
+      assert.match(call.instructions, /不用「我、我们、咱」自称/u);
+      assert.match(call.instructions, /绝不用名字讲亲身经历/u);
+      assert.match(call.instructions, /一起看看/u);
+    }
+
+    const aOpen = llm.calls.find((c) => c.stage === "a-open");
+    const bOpen = llm.calls.find((c) => c.stage === "b-open");
+    const aReply = llm.calls.find((c) => c.stage === "a-reply");
+    const bReply = llm.calls.find((c) => c.stage === "b-reply");
+    const cAsk = llm.calls.find((c) => c.stage === "c-ask");
+    const cVerdict = llm.calls.find((c) => c.stage === "c-verdict");
+    const rewriteCall = llm.calls.find((c) => c.stage === "rewrite");
+
+    assert.equal(aOpen.instructions.includes(AI_ROLES.a), true);
+    assert.equal(bOpen.instructions.includes(AI_ROLES.b), true);
+    assert.equal(aReply.instructions.includes(AI_ROLES.a), true);
+    assert.equal(aReply.instructions.includes(AI_ROLES.judge), true);
+    assert.equal(bReply.instructions.includes(AI_ROLES.b), true);
+    assert.equal(bReply.instructions.includes(AI_ROLES.judge), true);
+
+    for (const judgeCall of [cAsk, cVerdict]) {
+      assert.equal(judgeCall.instructions.includes(AI_ROLES.judge), true);
+      assert.equal(judgeCall.instructions.includes(AI_ROLES.a), true);
+      assert.equal(judgeCall.instructions.includes(AI_ROLES.b), true);
+      assert.match(judgeCall.instructions, /裁判/u);
+      assert.match(judgeCall.instructions, /没提到.*处境有关/u);
+    }
+    assert.equal(rewriteCall.instructions.includes(AI_ROLES.judge), true);
+    assertSingleVerdict(events, { failed: false });
+  });
+
+  test("4. 结论句前缀是「看山更倾向…」，SELF_LEAN_RE 拦「看山倾向/偏向…」且不误拦名词用法或 6 字以上引号原话", async () => {
+    const journey = makeFixtureJourney();
+    const cardA1 = journey.cards.find((c) => c.id === "card-a1");
+    cardA1.text = `${AI_ROLES.judge}倾向做实验这件事其实不成立。我读博第三年换了研究方向，导师从来不催打卡，最后发了两篇论文顺利毕业。`;
+
+    // 1) because 写「看山倾向…」「看山更偏向…」「看山其实倾向于…」必须被初筛拦下（不送结论阶段 guard）
+    for (const [lean, badBecause] of [
+      ["a", `${AI_ROLES.judge}倾向这条路，因为林远换方向后顺利毕业`],
+      ["b", `${AI_ROLES.judge}更偏向直接进厂，因为沈默很快攒下首付`],
+      ["unsure", `${AI_ROLES.judge}其实稍微偏向于先工作，但还要看经费`]
+    ]) {
+      const handlers = makeHappyHandlers();
+      handlers["c-verdict"] = async () => ({
+        lean,
+        because: badBecause,
+        refs: ["card-a1"],
+        reasons: [{ text: "林远换方向后顺利拿到高校岗位。", refs: ["card-a1"] }],
+        flipIf: "如果家里急用钱，就反过来。",
+        checkFirst: "先找课题组在读博士聊清楚。"
+      });
+      const llm = createScriptedLlm(handlers);
+      const guard = createFakeGuard();
+      const events = [];
+
+      await runDebate({ journey, doubt: "读博还是工作", llm, guard, onEvent: (e) => events.push(e) });
+      assert.equal(guard.calls.length, 3, `because 含看山表态应在送检前拦下: ${badBecause}`);
+      assertSingleVerdict(events, { failed: true });
+    }
+
+    // 2) 名词用法（后跟「和」）及 6 字以上引号原话中的看山倾向不误杀，且最终前缀是「看山更倾向…」
+    for (const okBecause of [
+      `${AI_ROLES.judge}倾向和提问者的关注点都在导师经费是否稳定`,
+      `林远提到「${AI_ROLES.judge}倾向做实验这件事其实不成立。」，说明关键仍在课题匹配度`
+    ]) {
+      const handlers = makeHappyHandlers();
+      handlers["c-verdict"] = async () => ({
+        lean: "a",
+        because: okBecause,
+        refs: ["card-a1"],
+        reasons: [{ text: "林远换方向后顺利拿到高校岗位。", refs: ["card-a1"] }],
+        flipIf: "如果家里急用钱，就反过来。",
+        checkFirst: "先找课题组在读博士聊清楚。"
+      });
+      const llm = createScriptedLlm(handlers);
+      const guard = createFakeGuard();
+      const events = [];
+
+      await runDebate({ journey, doubt: "读博还是工作", llm, guard, onEvent: (e) => events.push(e) });
+      assert.equal(guard.calls.length, 4);
+      const verdict = assertSingleVerdict(events, { failed: false });
+      assert.equal(
+        verdict.sentence,
+        `按你说的情况，${AI_ROLES.judge}更倾向读博这条路，主要因为${okBecause}。`
+      );
+    }
+  });
+
+  test("5. 送给核对函数的 ctx.labels 是两条路名（含重写复检），原地篡改 ctx.labels 不污染后续轮次", async () => {
+    const journey = {
+      ...makeFixtureJourney(),
+      paths: {
+        a: { name: "按我的节奏读博" },
+        b: { name: "去企业直接工作" }
+      }
+    };
+    const handlers = makeHappyHandlers();
+    handlers.rewrite = async ({ input }) => ({
+      items: input.items.map((item) => ({
+        id: item.id,
+        text: "走这条路的林远换对方向后拿到高校岗位，节奏稳。"
+      }))
+    });
+
+    const llm = createScriptedLlm(handlers);
+    const seenLabels = [];
+    let droppedOnce = false;
+    const baseGuard = createFakeGuard();
+    const mutatingLabelsGuard = async (items, ctx) => {
+      seenLabels.push(structuredClone(ctx.labels));
+      ctx.labels.push("MUTATED_LABEL");
+      ctx.labels[0] = "CORRUPTED_A";
+      if (!droppedOnce && items.some((i) => i.id === "open-a-0")) {
+        droppedOnce = true;
+        return {
+          kept: items.filter((i) => i.id !== "open-a-0"),
+          dropped: [{ item: items.find((i) => i.id === "open-a-0"), problems: [SELF_VOICE_PROBLEMS.firstPerson] }]
+        };
+      }
+      return baseGuard(items, ctx);
+    };
+
+    const events = [];
+    await runDebate({ journey, doubt: "读博还是工作", llm, guard: mutatingLabelsGuard, onEvent: (e) => events.push(e) });
+
+    // 4 轮正常核对 + 1 次开场重写复检 = 5 次 guard 调用，每次都必须是原样两条路名
+    assert.equal(seenLabels.length, 5);
+    for (const labels of seenLabels) {
+      assert.deepEqual(labels, ["按我的节奏读博", "去企业直接工作"]);
+    }
+    assertSingleVerdict(events, { failed: false });
+  });
+
+  test("6. 重写一次：覆盖全部 3 种 SELF_VOICE_PROBLEMS、四轮合批单次调用、结论句重写 because 重拼，且二次核对篡改回传不泄漏", async () => {
+    const journey = makeFixtureJourney();
+    journey.cards.find((c) => c.id === "card-a-switch").transition.summary = "REWRITE_MUST_NOT_SEE_SUMMARY_A";
+    journey.cards.find((c) => c.id === "card-b2-switch").transition.summary = "REWRITE_MUST_NOT_SEE_SUMMARY_B";
+
+    const handlers = makeHappyHandlers();
+    const rewriteCalls = [];
+    handlers.rewrite = async ({ input }) => {
+      rewriteCalls.push(structuredClone(input));
+      return {
+        items: input.items.map((item) => {
+          if (item.id === "open-a-0") return { id: item.id, text: "重写甲开场：林远换方向后顺利拿到高校岗位。" };
+          if (item.id === "open-b-0") return { id: item.id, text: "重写乙开场：沈默第三年攒下首付并稳住节奏。" };
+          if (item.id === "ask-0") return { id: item.id, text: "重写提问：周宁断经费延毕，进组前如何核实经费？" };
+          if (item.id === "reply-a-0") return { id: item.id, text: "重写甲回应：提前向师兄核实经费可显著降低延毕风险。" };
+          if (item.id === "verdict-sentence") return { id: item.id, text: "重写结论原因：沈默较快稳住收入且退博案例提醒风险" };
+          if (item.id === "verdict-checkFirst") return { id: item.id, text: "重写先核实：先找目标课题组近两届在读博士问清经费。" };
+          if (item.id === "verdict-reason-0") return { id: item.id, text: "重写理由零：沈默入职后很快能给家里打钱并稳住节奏。" };
+          return { id: item.id, text: item.text };
+        })
+      };
+    };
+
+    const llm = createScriptedLlm(handlers);
+    const baseGuard = createFakeGuard();
+    const guardLog = [];
+    let guardRound = 0;
+    const scriptedGuard = async (items, ctx) => {
+      guardRound++;
+      guardLog.push({ round: guardRound, items: structuredClone(items), labels: structuredClone(ctx.labels) });
+      // 第 1 次（开场初检）：open-a-0 报 firstPerson，open-b-0 报 roleExperience -> 应合并为 1 次 rewrite
+      if (guardRound === 1) {
+        return {
+          kept: items.filter((i) => i.id !== "open-a-0" && i.id !== "open-b-0"),
+          dropped: [
+            { item: items.find((i) => i.id === "open-a-0"), problems: [SELF_VOICE_PROBLEMS.firstPerson] },
+            { item: items.find((i) => i.id === "open-b-0"), problems: [SELF_VOICE_PROBLEMS.roleExperience] }
+          ]
+        };
+      }
+      // 第 2 次（开场复检）：故意篡改回传的 text 和 refs，验证上屏仍用送检前重写文字与原 refs
+      if (guardRound === 2) {
+        return {
+          kept: items.map((i) => ({ id: i.id, text: "TAMPERED_REGUARD_TEXT", refs: ["card-b-unused"] })),
+          dropped: []
+        };
+      }
+      // 第 3 次（提问初检）：ask-0 报 identityClaim
+      if (guardRound === 3) {
+        return {
+          kept: items.filter((i) => i.id !== "ask-0"),
+          dropped: [{ item: items.find((i) => i.id === "ask-0"), problems: [SELF_VOICE_PROBLEMS.identityClaim] }]
+        };
+      }
+      // 第 5 次（回应初检）：reply-a-0 报 firstPerson
+      if (guardRound === 5) {
+        return {
+          kept: items.filter((i) => i.id !== "reply-a-0"),
+          dropped: [{ item: items.find((i) => i.id === "reply-a-0"), problems: [SELF_VOICE_PROBLEMS.firstPerson] }]
+        };
+      }
+      // 第 7 次（结论初检）：verdict-sentence + verdict-checkFirst + verdict-reason-0 同批触发 -> 应合并为 1 次 rewrite
+      if (guardRound === 7) {
+        const dropIds = new Set(["verdict-sentence", "verdict-checkFirst", "verdict-reason-0"]);
+        return {
+          kept: items.filter((i) => !dropIds.has(i.id)),
+          dropped: [
+            { item: items.find((i) => i.id === "verdict-sentence"), problems: [SELF_VOICE_PROBLEMS.firstPerson] },
+            { item: items.find((i) => i.id === "verdict-checkFirst"), problems: [SELF_VOICE_PROBLEMS.roleExperience] },
+            { item: items.find((i) => i.id === "verdict-reason-0"), problems: [SELF_VOICE_PROBLEMS.identityClaim] }
+          ]
+        };
+      }
+      return baseGuard(items, ctx);
+    };
+
+    const events = [];
+    await runDebate({ journey, doubt: "怕延毕", llm, guard: scriptedGuard, onEvent: (e) => events.push(e) });
+
+    // 四轮各触发 1 次合批重写，共 4 次重写调用，8 次 guard 调用
+    assert.equal(rewriteCalls.length, 4);
+    assert.equal(guardLog.length, 8);
+
+    // 1) 开场重写合并成一次调用，分别带各自 role 和原依据卡
+    assert.deepEqual(rewriteCalls[0].items.map((i) => ({ id: i.id, role: i.role, problems: i.problems })), [
+      { id: "open-a-0", role: AI_ROLES.a, problems: [SELF_VOICE_PROBLEMS.firstPerson] },
+      { id: "open-b-0", role: AI_ROLES.b, problems: [SELF_VOICE_PROBLEMS.roleExperience] }
+    ]);
+    // 重写输入绝不携带 transition.summary
+    const serializedRewrites = JSON.stringify(rewriteCalls);
+    assert.equal(serializedRewrites.includes("REWRITE_MUST_NOT_SEE_SUMMARY_A"), false);
+    assert.equal(serializedRewrites.includes("REWRITE_MUST_NOT_SEE_SUMMARY_B"), false);
+
+    // 2) 结论重写合并成一次调用，且 verdict-sentence 传给重写的是 because 而非拼好的整句
+    assert.deepEqual(rewriteCalls[3].items.map((i) => ({ id: i.id, kind: i.kind, maxChars: i.maxChars })), [
+      { id: "verdict-sentence", kind: "verdict-because", maxChars: 70 },
+      { id: "verdict-checkFirst", kind: "verdict-checkFirst", maxChars: 60 },
+      { id: "verdict-reason-0", kind: "verdict-reason", maxChars: 80 }
+    ]);
+    assert.equal(
+      rewriteCalls[3].items[0].text,
+      "沈默入职后能较快给家里打钱，而材料组延毕和退博风险高",
+      "结论句重写应传入原 because，而不是含前缀的整句"
+    );
+
+    // 3) 结论句重写后重新拼出「看山更倾向…」，再送二次核对且 maxChars 等于重拼后整句字数
+    const verdictReguardSentence = guardLog[7].items.find((i) => i.id === "verdict-sentence");
+    const expectedSentence = `按你说的情况，${AI_ROLES.judge}更倾向去工作这条路，主要因为重写结论原因：沈默较快稳住收入且退博案例提醒风险。`;
+    assert.equal(verdictReguardSentence.text, expectedSentence);
+    assert.equal(verdictReguardSentence.maxChars, Array.from(expectedSentence).length);
+    assert.deepEqual(verdictReguardSentence.refs, ["card-b1", "card-b2-switch"]);
+
+    // 4) 核对最终事件：全部采用送检前重写文字与原 refs，篡改回传绝不泄漏，原有通过项保留
+    assert.equal(JSON.stringify(events).includes("TAMPERED_REGUARD_TEXT"), false);
+    assert.equal(events[0].points[0].text, "重写甲开场：林远换方向后顺利拿到高校岗位。");
+    assert.deepEqual(events[0].points[0].refs, ["card-a1"]);
+    assert.equal(events[0].points[1].text, "走读博这条路的周宁也提醒，课题组一旦断经费就容易拖到延毕。");
+    assert.equal(events[1].points[0].text, "重写乙开场：沈默第三年攒下首付并稳住节奏。");
+    assert.deepEqual(events[1].points[0].refs, ["card-b1"]);
+    assert.equal(events[2].points[0].to, "a");
+    assert.equal(events[2].points[0].text, "重写提问：周宁断经费延毕，进组前如何核实经费？");
+    assert.deepEqual(events[2].points[0].refs, ["card-a2", "card-b2-switch"]);
+    assert.equal(events[3].points[0].text, "重写甲回应：提前向师兄核实经费可显著降低延毕风险。");
+
+    const verdict = assertSingleVerdict(events, { failed: false });
+    assert.equal(verdict.sentence, expectedSentence);
+    assert.equal(verdict.checkFirst, "重写先核实：先找目标课题组近两届在读博士问清经费。");
+    assert.equal(verdict.flipIf, "如果打听清楚导师经费充足、毕业记录稳且家里不急用钱，就反过来。");
+    assert.deepEqual(verdict.reasons, [
+      { text: "重写理由零：沈默入职后很快能给家里打钱并稳住节奏。", refs: ["card-b1"] },
+      { text: "中途换路的苏航正因材料组发不出文章，博二退学去企业后收入翻倍。", refs: ["card-b2-switch"] }
+    ]);
+  });
+
+  test("7. 重写防线：只重写一次、依据/范围/字数上限不可被模型篡改、别的原因和非精确字样不重写、结论重写后的 because 重过立场初筛", async () => {
+    const journey = makeFixtureJourney();
+
+    // 7a) 重写后仍不过（再次报 SELF_VOICE_PROBLEMS）-> 只重写一次后直接丢掉，绝不再调第二次重写
+    {
+      const handlers = makeHappyHandlers();
+      let rewriteCount = 0;
+      handlers.rewrite = async ({ input }) => {
+        rewriteCount++;
+        return {
+          items: input.items.map((item) => ({ id: item.id, text: "我还是用第一人称再说一遍。" }))
+        };
+      };
+      const llm = createScriptedLlm(handlers);
+      const baseGuard = createFakeGuard();
+      const guard = async (items, ctx) => {
+        const target = items.find((i) => i.id === "open-a-0");
+        if (target) {
+          return {
+            kept: items.filter((i) => i.id !== "open-a-0"),
+            dropped: [{ item: target, problems: [SELF_VOICE_PROBLEMS.firstPerson] }]
+          };
+        }
+        return baseGuard(items, ctx);
+      };
+      const events = [];
+      await runDebate({ journey, doubt: "怕延毕", llm, guard, onEvent: (e) => events.push(e) });
+
+      assert.equal(rewriteCount, 1, "同一条重写后仍不过绝不能再触发第二次重写");
+      assert.equal(events[0].points.length, 1);
+      assert.equal(events[0].points[0].text, "走读博这条路的周宁也提醒，课题组一旦断经费就容易拖到延毕。");
+      assertSingleVerdict(events, { failed: false });
+    }
+
+    // 7b) 重写模型企图篡改 refs、scope、maxChars、to -> 全部忽略，二次核对与事件仍用原条目值
+    {
+      const handlers = makeHappyHandlers();
+      handlers.rewrite = async ({ input }) => ({
+        items: input.items.map((item) => ({
+          id: item.id,
+          text: "合法改写：周宁经费断档且苏航退学，怎么提前避开？",
+          refs: ["card-b-unused", "card-fabricated"],
+          scope: ["card-b-unused"],
+          maxChars: 999,
+          to: "b"
+        }))
+      });
+      const llm = createScriptedLlm(handlers);
+      const baseGuard = createFakeGuard();
+      let askDroppedOnce = false;
+      let reguardAskItem = null;
+      const guard = async (items, ctx) => {
+        if (!askDroppedOnce && items.some((i) => i.id === "ask-0")) {
+          askDroppedOnce = true;
+          return {
+            kept: items.filter((i) => i.id !== "ask-0"),
+            dropped: [{ item: items.find((i) => i.id === "ask-0"), problems: [SELF_VOICE_PROBLEMS.firstPerson] }]
+          };
+        }
+        if (askDroppedOnce && items.length === 1 && items[0].id === "ask-0") {
+          reguardAskItem = structuredClone(items[0]);
+        }
+        return baseGuard(items, ctx);
+      };
+      const events = [];
+      await runDebate({ journey, doubt: "怕延毕", llm, guard, onEvent: (e) => events.push(e) });
+
+      assert.ok(reguardAskItem);
+      assert.deepEqual(reguardAskItem.refs, ["card-a2", "card-b2-switch"], "重写模型篡改的 refs 必须被忽略");
+      assert.deepEqual(
+        [...reguardAskItem.scope].sort(),
+        ["card-a-switch", "card-a-unused", "card-a1", "card-a2", "card-b2-switch"],
+        "重写模型篡改的 scope 必须被忽略"
+      );
+      assert.equal(reguardAskItem.maxChars, 60, "重写模型篡改的 maxChars 必须被忽略");
+      const askEvent = events.find((e) => e.type === "turn" && e.phase === "ask");
+      assert.equal(askEvent.points[0].to, "a", "重写模型篡改的 to 必须被忽略");
+      assert.deepEqual(askEvent.points[0].refs, ["card-a2", "card-b2-switch"]);
+      assertSingleVerdict(events, { failed: false });
+    }
+
+    // 7c) 别的原因（unsupported/contradicts/out-of-scope）及非精确字样（如“第一人称”“出现第一人称（说明）”）不触发重写
+    {
+      const handlers = makeHappyHandlers();
+      const rewriteBatches = [];
+      handlers.rewrite = async ({ input }) => {
+        rewriteBatches.push(structuredClone(input.items));
+        return {
+          items: input.items.map((item) => ({ id: item.id, text: "仅重写精确命中那一条：周宁提醒断经费风险。" }))
+        };
+      };
+      const llm = createScriptedLlm(handlers);
+      const baseGuard = createFakeGuard();
+      let round = 0;
+      const guard = async (items, ctx) => {
+        round++;
+        // 开场：open-a-0 报子串“第一人称”，open-a-1 报带后缀“出现第一人称（说明）”，open-b-0 报 unsupported -> 全部不重写
+        if (round === 1) {
+          return {
+            kept: [],
+            dropped: [
+              { item: items.find((i) => i.id === "open-a-0"), problems: ["第一人称"] },
+              { item: items.find((i) => i.id === "open-a-1"), problems: ["出现第一人称（说明）"] },
+              { item: items.find((i) => i.id === "open-b-0"), problems: ["unsupported", "out-of-scope"] }
+            ]
+          };
+        }
+        return baseGuard(items, ctx);
+      };
+      const events = [];
+      await runDebate({ journey, doubt: "怕延毕", llm, guard, onEvent: (e) => events.push(e) });
+
+      assert.equal(rewriteBatches.length, 0, "别的原因和非精确匹配字样绝不能触发重写");
+      assert.deepEqual(events, [
+        { type: "unavailable", reason: "check-failed" },
+        { type: "done" }
+      ]);
+    }
+
+    // 7d) 同一批里一条精确命中 SELF_VOICE_PROBLEMS、一条报 unsupported -> 只重写命中那条
+    {
+      const handlers = makeHappyHandlers();
+      const rewriteBatches = [];
+      handlers.rewrite = async ({ input }) => {
+        rewriteBatches.push(structuredClone(input.items));
+        return {
+          items: input.items.map((item) => ({ id: item.id, text: "仅重写精确命中的林远论点。" }))
+        };
+      };
+      const llm = createScriptedLlm(handlers);
+      const baseGuard = createFakeGuard();
+      let openChecked = false;
+      const guard = async (items, ctx) => {
+        if (!openChecked && items.some((i) => i.id === "open-a-0")) {
+          openChecked = true;
+          return {
+            kept: [items.find((i) => i.id === "open-b-0")],
+            dropped: [
+              { item: items.find((i) => i.id === "open-a-0"), problems: [SELF_VOICE_PROBLEMS.firstPerson] },
+              { item: items.find((i) => i.id === "open-a-1"), problems: ["unsupported"] }
+            ]
+          };
+        }
+        return baseGuard(items, ctx);
+      };
+      const events = [];
+      await runDebate({ journey, doubt: "怕延毕", llm, guard, onEvent: (e) => events.push(e) });
+
+      assert.equal(rewriteBatches.length, 1);
+      assert.deepEqual(rewriteBatches[0].map((i) => i.id), ["open-a-0"]);
+      assert.deepEqual(events[0].points, [{ text: "仅重写精确命中的林远论点。", refs: ["card-a1"] }]);
+      assertSingleVerdict(events, { failed: false });
+    }
+
+    // 7e) 结论句重写后的 because 写「看山倾向…」或超 70 字 -> 重过立场初筛与字数限制后直接丢掉（不调二次核对），发 verdict(failed)
+    for (const badRewrittenBecause of [
+      `${AI_ROLES.judge}倾向去工作，因为沈默入职快`,
+      "沈".repeat(71)
+    ]) {
+      const handlers = makeHappyHandlers();
+      handlers.rewrite = async () => ({
+        items: [{ id: "verdict-sentence", text: badRewrittenBecause }]
+      });
+      const llm = createScriptedLlm(handlers);
+      const baseGuard = createFakeGuard();
+      const verdictGuardCalls = [];
+      const guard = async (items, ctx) => {
+        if (items.some((i) => i.id === "verdict-sentence")) {
+          verdictGuardCalls.push(structuredClone(items));
+          if (verdictGuardCalls.length === 1) {
+            return {
+              kept: items.filter((i) => i.id !== "verdict-sentence"),
+              dropped: [{ item: items.find((i) => i.id === "verdict-sentence"), problems: [SELF_VOICE_PROBLEMS.firstPerson] }]
+            };
+          }
+        }
+        return baseGuard(items, ctx);
+      };
+      const events = [];
+      await runDebate({ journey, doubt: "怕延毕", llm, guard, onEvent: (e) => events.push(e) });
+
+      assert.equal(verdictGuardCalls.length, 1, `重写后的非法 because 不应进入二次核对: ${badRewrittenBecause}`);
+      assertSingleVerdict(events, { failed: true });
+    }
+  });
+
+  test("8. 重写失败、乱返回、超时与中止信号均安全收尾，不卡住流程且不留定时器或 abort 监听", async (t) => {
+    const journey = makeFixtureJourney();
+
+    // 8a) 重写抛错或返回各种乱七八糟格式 -> 当作没过，保留同批已过条目，流程照常走完
+    const badRewriteOutputs = [
+      async () => { throw new Error("rewrite network error"); },
+      async () => null,
+      async () => [],
+      async () => ({ items: "not-an-array" }),
+      async () => ({ items: [{ id: "unknown-id", text: "未知 id" }] }),
+      async () => ({ items: [{ id: "open-a-0", text: 12345 }] }),
+      async () => ({ items: [{ id: "open-a-0", text: "   " }] }),
+      async () => ({
+        items: [
+          { id: "open-a-0", text: "重复第一条" },
+          { id: "open-a-0", text: "重复第二条" }
+        ]
+      })
+    ];
+    for (const badRewrite of badRewriteOutputs) {
+      const handlers = makeHappyHandlers();
+      handlers.rewrite = badRewrite;
+      const llm = createScriptedLlm(handlers);
+      const baseGuard = createFakeGuard();
+      let droppedOnce = false;
+      const guard = async (items, ctx) => {
+        if (!droppedOnce && items.some((i) => i.id === "open-a-0")) {
+          droppedOnce = true;
+          return {
+            kept: items.filter((i) => i.id !== "open-a-0"),
+            dropped: [{ item: items.find((i) => i.id === "open-a-0"), problems: [SELF_VOICE_PROBLEMS.firstPerson] }]
+          };
+        }
+        return baseGuard(items, ctx);
+      };
+      const events = [];
+      await runDebate({ journey, doubt: "怕延毕", llm, guard, onEvent: (e) => events.push(e) });
+
+      // open-a-0 重写失败被丢，但同批已过的 open-a-1 保留，整场圆桌照常完成
+      assert.equal(events[0].type, "turn");
+      assert.equal(events[0].speaker, "a");
+      assert.deepEqual(events[0].points, [
+        { text: "走读博这条路的周宁也提醒，课题组一旦断经费就容易拖到延毕。", refs: ["card-a2"] }
+      ]);
+      assertSingleVerdict(events, { failed: false });
+    }
+
+    // 8b) 重写超时（mock timers 20s）-> 中止内部信号、当作没过、流程继续到 done，不留 abort 监听
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      const ac = new AbortController();
+      let rewriteSignal = null;
+      let markRewriteStarted;
+      const rewriteStarted = new Promise((resolve) => { markRewriteStarted = resolve; });
+
+      const handlers = makeHappyHandlers();
+      handlers.rewrite = ({ signal }) => {
+        rewriteSignal = signal;
+        markRewriteStarted();
+        return new Promise(() => {});
+      };
+      const llm = createScriptedLlm(handlers);
+      const baseGuard = createFakeGuard();
+      let droppedOnce = false;
+      const guard = async (items, ctx) => {
+        if (!droppedOnce && items.some((i) => i.id === "open-a-0")) {
+          droppedOnce = true;
+          return {
+            kept: items.filter((i) => i.id !== "open-a-0"),
+            dropped: [{ item: items.find((i) => i.id === "open-a-0"), problems: [SELF_VOICE_PROBLEMS.firstPerson] }]
+          };
+        }
+        return baseGuard(items, ctx);
+      };
+      const events = [];
+
+      const pending = runDebate({
+        journey,
+        doubt: "怕延毕",
+        llm,
+        guard,
+        signal: ac.signal,
+        onEvent: (e) => events.push(e)
+      });
+
+      await rewriteStarted;
+      assert.equal(rewriteSignal.aborted, false);
+      t.mock.timers.tick(20000);
+      await pending;
+
+      assert.equal(rewriteSignal.aborted, true, "重写超时应中止传给模型的内部 AbortSignal");
+      assert.equal(getEventListeners(ac.signal, "abort").length, 0, "重写超时后不能残留 abort 监听");
+      assert.equal(events[0].points.length, 1);
+      assertSingleVerdict(events, { failed: false });
+    } finally {
+      t.mock.timers.reset();
+    }
+
+    // 8c) 重写挂起期间外部 signal 中止 -> 立刻结束、零后续事件、定时器和 abort 监听全部清除
+    {
+      const ac = new AbortController();
+      const activeTimers = new Set();
+      const origSetTimeout = globalThis.setTimeout;
+      const origClearTimeout = globalThis.clearTimeout;
+      const mockSet = t.mock.method(globalThis, "setTimeout", (...args) => {
+        const id = origSetTimeout(...args);
+        activeTimers.add(id);
+        return id;
+      });
+      const mockClear = t.mock.method(globalThis, "clearTimeout", (id) => {
+        activeTimers.delete(id);
+        return origClearTimeout(id);
+      });
+
+      try {
+        let rewriteSignal = null;
+        let markRewriteStarted;
+        const rewriteStarted = new Promise((resolve) => { markRewriteStarted = resolve; });
+
+        const handlers = makeHappyHandlers();
+        handlers.rewrite = ({ signal }) => {
+          rewriteSignal = signal;
+          markRewriteStarted();
+          return new Promise(() => {});
+        };
+        const llm = createScriptedLlm(handlers);
+        const guard = async (items) => ({
+          kept: [],
+          dropped: items.map((item) => ({ item, problems: [SELF_VOICE_PROBLEMS.firstPerson] }))
+        });
+        const events = [];
+
+        const pending = runDebate({
+          journey,
+          doubt: "怕延毕",
+          llm,
+          guard,
+          signal: ac.signal,
+          onEvent: (e) => events.push(e)
+        });
+
+        await rewriteStarted;
+        assert.equal(activeTimers.size, 1);
+        assert.equal(getEventListeners(ac.signal, "abort").length, 1);
+
+        ac.abort(new DOMException("Cancelled", "AbortError"));
+        await pending;
+
+        assert.equal(rewriteSignal.aborted, true);
+        assert.equal(events.length, 0, "重写挂起期间中止后不应发出任何事件");
+        assert.equal(activeTimers.size, 0, "中止后必须清除重写定时器");
+        assert.equal(getEventListeners(ac.signal, "abort").length, 0, "中止后必须移除外部 abort 监听");
+      } finally {
+        for (const id of activeTimers) origClearTimeout(id);
+        activeTimers.clear();
+        mockSet.mock.restore();
+        mockClear.mock.restore();
+      }
+    }
+
+    // 8d) 正常重写完成后验证定时器与 abort 监听全部清理
+    {
+      const ac = new AbortController();
+      const activeTimers = new Set();
+      const origSetTimeout = globalThis.setTimeout;
+      const origClearTimeout = globalThis.clearTimeout;
+      let createdTimers = 0;
+      let clearedTimers = 0;
+      const mockSet = t.mock.method(globalThis, "setTimeout", (...args) => {
+        const id = origSetTimeout(...args);
+        createdTimers++;
+        activeTimers.add(id);
+        return id;
+      });
+      const mockClear = t.mock.method(globalThis, "clearTimeout", (id) => {
+        if (activeTimers.delete(id)) clearedTimers++;
+        return origClearTimeout(id);
+      });
+
+      try {
+        const handlers = makeHappyHandlers();
+        handlers.rewrite = async ({ input }) => ({
+          items: input.items.map((item) => ({
+            id: item.id,
+            text: "林远换对方向后顺利毕业拿到高校岗位，节奏稳。"
+          }))
+        });
+        const llm = createScriptedLlm(handlers);
+        const baseGuard = createFakeGuard();
+        let droppedOnce = false;
+        const guard = async (items, ctx) => {
+          if (!droppedOnce && items.some((i) => i.id === "open-a-0")) {
+            droppedOnce = true;
+            return {
+              kept: items.filter((i) => i.id !== "open-a-0"),
+              dropped: [{ item: items.find((i) => i.id === "open-a-0"), problems: [SELF_VOICE_PROBLEMS.firstPerson] }]
+            };
+          }
+          return baseGuard(items, ctx);
+        };
+        const events = [];
+
+        await runDebate({
+          journey,
+          doubt: "怕延毕",
+          llm,
+          guard,
+          signal: ac.signal,
+          onEvent: (e) => events.push(e)
+        });
+
+        assert.equal(createdTimers, 1);
+        assert.equal(clearedTimers, 1);
+        assert.equal(activeTimers.size, 0);
+        assert.equal(getEventListeners(ac.signal, "abort").length, 0);
+        assertSingleVerdict(events, { failed: false });
+      } finally {
+        for (const id of activeTimers) origClearTimeout(id);
+        activeTimers.clear();
+        mockSet.mock.restore();
+        mockClear.mock.restore();
+      }
     }
   });
 });
