@@ -2203,6 +2203,26 @@ test("装配拒绝新提取的单端改道，预置仍认旧单段证据", () =>
   assert.deepEqual(prepared.cards[0].transition, { ...transition, evidence: text, from_evidence: null, to_evidence: null });
 });
 
+test("预置快照里 AI 总结被清成空串的改道，装配时照留换路原话；现场装配仍不认没有总结的改道", () => {
+  const fromEvidence = "我读博第二年发现课题根本做不下去。";
+  const toEvidence = "后来我退学进了企业做研发，每天按时下班。";
+  const text = fromEvidence + toEvidence;
+  const sources = normalizeSources([{ Url: "https://www.zhihu.com/answer/9022", ContentText: text }]);
+  const outline = { title: "读博还是工作", paths: { a: { name: "读博" }, b: { name: "工作" } } };
+  const assessment = {
+    key: "answer:9022", is_first_person: true, path: "b", stage: 1, quote: text,
+    transition: { from: "a", to: "b", summary: "", from_evidence: fromEvidence, to_evidence: toEvidence }
+  };
+  const live = assembleJourney(outline, sources, [assessment]);
+  assert.equal(live.cards[0].transition, undefined);
+  const prepared = assembleJourney(outline, sources, [assessment], {}, [], undefined, { prepared: true });
+  assert.equal(prepared.cards[0].transition.summary, "");
+  assert.equal(prepared.cards[0].transition.from_evidence, fromEvidence);
+  assert.equal(prepared.cards[0].transition.to_evidence, toEvidence);
+  assert.equal(prepared.map.transitions[0].summary, "");
+  assert.equal(prepared.map.transitions[0].from_evidence, fromEvidence);
+});
+
 test("刷新快照的新候选拒绝单段改道，离线重排仍认旧单段", async () => {
   const preset = presets.find(({ id }) => id === "city");
   const payload = JSON.parse(await readFile(new URL("../cache/crossroads/city.json", import.meta.url), "utf8"));
@@ -2943,7 +2963,7 @@ test("buildJourney 首轮与补捞的 card 进度事件只在二次复核后发�
 test("guardJourneyAi 统一送 guardAi 核对，未通过的旁白、后悔和改道总结不出现在结果里，模型不可用时全部清空", async () => {
   const outline = { title: "读博，还是去工作？", paths: { a: { name: "读博" }, b: { name: "去工作" } } };
   const fromA = "我本科毕业后工作两年，积累了一点工程经验。";
-  const toA = "后来辞职回来读博，现在很后悔没有继续留在企业工作。";
+  const toA = "后来辞职回来读博，现在有点后悔当初草率决定。";
   const fromB = "我刚入学读博时以为自己适合做基础科研。";
   const toB = "博二我办理退学转去企业做研发，现在有点后悔当初草率决定。";
   const steadyA = "我读博第三年换了新课题，重新整理了实验方案之后进度稳了下来。";

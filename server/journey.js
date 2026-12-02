@@ -774,9 +774,12 @@ export function verifyTransition(rawTransition, source, outline, { prepared = fa
   const from = resolvePathKey(rawTransition.from, outline);
   const to = resolvePathKey(rawTransition.to, outline);
   const summary = plainExcerpt(rawTransition.summary).slice(0, 60);
-  if (Array.from(summary).length < 4 || statistical.test(summary) || FORBIDDEN_COPY_RE.test(summary)) return null;
+  // 预置快照里，AI 写的总结没过核对会被清成空串：换路原话照留，只是不放那一句 AI 总结。其他情况没有总结就不算换路。
+  const clearedSummary = prepared && summary === "";
+  if (!clearedSummary &&
+      (Array.from(summary).length < 4 || statistical.test(summary) || FORBIDDEN_COPY_RE.test(summary))) return null;
   const transition = verifyDualTransition({ ...rawTransition, from, to, summary }, source.excerpt, outline,
-    { minimumEvidence: MIN_TRANSITION_EVIDENCE_LENGTH, excerptIsPlain: true });
+    { minimumEvidence: MIN_TRANSITION_EVIDENCE_LENGTH, excerptIsPlain: true, allowEmptySummary: clearedSummary });
   if (!transition) return null;
   if ([transition.evidence, transition.from_evidence, transition.to_evidence]
     .some((text) => text && isThirdPartyNarration(text))) return null;
