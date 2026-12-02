@@ -270,11 +270,12 @@ function transitionQuote(excerpt, candidate, minimum = 4) {
     !/<[^>]*>/u.test(whole.quote) ? whole.quote : null;
 }
 
-export function verifyDualTransition(rawTransition, rawExcerpt, outline, { minimumEvidence = 4, excerptIsPlain = false } = {}) {
+export function verifyDualTransition(rawTransition, rawExcerpt, outline, { minimumEvidence = 4, excerptIsPlain = false, allowEmptySummary = false } = {}) {
   const from = resolvePath(rawTransition?.from, outline);
   const to = resolvePath(rawTransition?.to, outline);
   const summary = plainExcerpt(rawTransition?.summary).slice(0, 60);
-  if (!from || !to || from === to || !usable(summary) || typeof rawExcerpt !== "string") return null;
+  const summaryOk = usable(summary) || (allowEmptySummary && summary === "");
+  if (!from || !to || from === to || !summaryOk || typeof rawExcerpt !== "string") return null;
 
   const excerpt = excerptIsPlain ? rawExcerpt : plainExcerpt(rawExcerpt);
   const evidence = transitionQuote(excerpt, rawTransition.evidence, minimumEvidence);
@@ -491,8 +492,10 @@ function assembleGraph({ outline, cards, rawGraph = null, sourcesById = null, ta
     const excerpt = excerpts.get(card.id);
     let transition = null;
     if (excerpt || !existingIds) {
+      // 总结被清成空串的改道（预置快照里没过核对）这里只再核对换路原话
       transition = verifyDualTransition(card.transition, excerpt || card.text, outline, {
-        excerptIsPlain: !excerpt || typeof sources.get(card.id)?.excerpt === "string"
+        excerptIsPlain: !excerpt || typeof sources.get(card.id)?.excerpt === "string",
+        allowEmptySummary: true
       });
     } else if (existingIds.has(card.id)) {
       transition = card.transition ?? null;

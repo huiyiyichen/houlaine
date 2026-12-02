@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { loadEnvFile } from "node:process";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { alignQuote } from "../server/aligner.js";
@@ -9,6 +10,7 @@ import {
   assembleJourney,
   cardQuoteContext,
   cleanModelQuote,
+  guardJourneyAi,
   hasAffirmativeRegret,
   isCleanSentenceBoundary,
   isCommercialOrAdSource,
@@ -37,7 +39,7 @@ const PREFILTER_LIMIT = 28;
 
 // Align strictly with both server/journey.js and scripts/self-check.js redlines.
 const STATISTICAL_RE =
-  /%|％|百分之|多数|大部分|大多数|绝大多数|大多|一半以上|过半|半数|一大半|[二三四五六七八九十\d]+分之[一二两三四五六七八九十\d]+|大概率|概率|比例|占比|普遍|平均|均值|十有八九|胜率|成功率|更容易成功|是常态|(?:\d+|[一二两三四五六七八九十几]+)成/u;
+  /%|％|百分之|多数|大部分|大多数|绝大多数|大多|一半以上|过半(?![年天月周]|个多?(?:月|学期|小时|钟头))|半数|一大半|[二三四五六七八九十\d]+分之[一二两三四五六七八九十\d]+|大概率|概率|比例|占比|普遍|平均|均值|十有八九|胜率|成功率|更容易成功|是常态|(?:\d+|[一二两三四五六七八九十几]+)成/u;
 const FORBIDDEN_COPY_RE = /答主|KOL|决策点|时间线|对比|报告|总结|已验证|可信|是常态|是常事/u;
 const ROLE_BAD_PUNCT_RE = /[，,。！？!?;；：:、]/u;
 const ROLE_OTHER_PERSON_RE = /同事|朋友|亲戚|同学|表[哥姐弟妹]|堂[哥姐弟妹]|闺蜜|别人|室友|邻居/u;
@@ -868,7 +870,7 @@ export async function generateVerifiedSynthesis(preset, sources, assessments, se
       '严格输出 JSON：{"stages":[{"id":0,"narration":"...","from":["A1","B1"]}],"map":{"a":[{"text":"...","from":["A1"]}],"b":[{"text":"...","from":["B1"]}],"regrets":[{"path":"b","text":"...","from":["B2"]}]}}。' +
       "强制规则：" +
       "1) 所有 from 数组都填写卡片的短编号 ref（如 \"A1\"、\"B2\"），严格从对应的 validRefsByStage / validRefsByPath / regretRefsByPath 中选取，绝不编造、绝不跨阶段、绝不跨路；" +
-      "2) stages：严格按照 stagesInput 中的每个阶段写一条旁白（25 到 95 字，第三人称，不写 AI 视角）。写 stage[id] 旁白时，只能引用和概括 stagesInput 里该 id 下面自己的 cards，严禁把其他阶段的经历混写进来！旁白中提到的每一件事，都必须出现在对应 from 数组列出的卡片里；如果旁白概括了该阶段 4 张或 5 张卡片，from 必须如实列出全部被提及的卡片 ref（不要截断）！" +
+      "2) stages：严格按照 stagesInput 中的每个阶段写一条旁白（25 到 70 字，不超过 90 字，第三人称，不用「我、我们」，不装成过来人）。写 stage[id] 旁白时，只能引用和概括 stagesInput 里该 id 下面自己的 cards，严禁把其他阶段的经历混写进来！旁白中提到的每一件事，都必须出现在对应 from 数组列出的卡片里；如果旁白概括了该阶段 4 张或 5 张卡片，from 必须如实列出全部被提及的卡片 ref（不要截断）！" +
       "3) map.a 和 map.b：每条路必须恰好输出 3 条具体、可落地的提醒或值得提前核实的细节（每条 28 到 80 字，紧扣所引卡片的真实经历）。严禁把两张不同卡片的数字或细节拼凑成同一个人的经历（例如不能把甲的月薪和乙的房租写成「有人月薪X租Y的房」），严禁两条不同提醒只引用完全相同的同一张单卡，每条 from 填写 1 到 3 个属于 validRefsByPath 对应路的 ref，尽量分散覆盖不同卡片；" +
       "4) map.regrets：只从 regretRefsByPath 里的卡片提炼真实后悔/遗憾（若两条路均为空则输出 []；若非空则输出 1 到 4 条，有后悔卡片的路每路至少写 1 条）。path 只能是 \"a\" 或 \"b\"，from 只能填写 regretRefsByPath[path] 中的 ref；" +
       "5) 严格反统计与反禁用词红线：所有文字严禁出现任何统计/比例或以偏概全字眼（禁用：%、％、`百分之`、`多数`、`大部分`、`大多数`、`绝大多数`、`大多`、`一半以上`、`过半`、`半数`、`一大半`、`几分之几`、`大概率`、`概率`、`比例`、`占比`、`普遍`、`平均`、`均值`、`十有八九`、`胜率`、`成功率`、`更容易成功`、`是常态`、`是常事`、以及任何「数字/汉字数字+成」如「一成/三成/几成」，哪怕是「一成不变」也别用！），只用「有位过来人提到」「几位讲述者谈到」这类诚实的个体口吻，严禁替读者下结论做选择，也严禁出现「答主」「KOL」「决策点」「时间线」「对比」「报告」「总结」「已验证」「可信」等生硬词。" +
@@ -1037,7 +1039,44 @@ function printSnapshotStats(id, { graph, assessments, funnel_raw: funnel }) {
     `核对通过 ${funnel.verified}，保留 ${funnel.kept}（${funnel.scope}）。`);
 }
 
+export async function guardPresetSnapshot(preset, snapshot, allowedTags, { llm, signal } = {}) {
+  const assembled = assembleJourney(
+    preset,
+    normalizeSources(snapshot.sources),
+    snapshot.assessments,
+    snapshot.synthesis,
+    allowedTags,
+    snapshot.generated_at,
+    { prepared: true }
+  );
+  const guarded = await guardJourneyAi(assembled, { llm, userText: "", signal });
+  const guardedCardsById = new Map(guarded.cards.map((card) => [card.id, card]));
+  const assessments = snapshot.assessments.map((assessment) => {
+    if (!assessment?.transition || typeof assessment.transition !== "object") return assessment;
+    const card = guardedCardsById.get(String(assessment.key ?? "").replace(":", "-"));
+    if (!card?.transition) return assessment;
+    return {
+      ...assessment,
+      transition: { ...assessment.transition, summary: card.transition.summary }
+    };
+  });
+  const synthesis = snapshot.synthesis && typeof snapshot.synthesis === "object"
+    ? {
+        ...snapshot.synthesis,
+        stages: guarded.stages
+          .filter((stage) => stage.narration)
+          .map(({ id, narration, from }) => ({ id, narration, from })),
+        map: {
+          ...(snapshot.synthesis.map ?? {}),
+          regrets: guarded.map.regrets.map(({ path, text, from }) => ({ path, text, from }))
+        }
+      }
+    : snapshot.synthesis;
+  return { ...snapshot, assessments, ...(synthesis !== undefined ? { synthesis } : {}) };
+}
+
 async function upgradeLocal(targets) {
+  const llm = createLlm(process.env, { timeoutMs: 45000 });
   const updates = await Promise.all(targets.map(async (preset) => {
     const input = JSON.parse(await readFile(join(cacheDir, `${preset.id}.json`), "utf8"));
     const sources = normalizeSources(input.sources);
@@ -1046,7 +1085,8 @@ async function upgradeLocal(targets) {
     const rank = rankCandidates(preset, sources, tags, [], sources.length);
     // Only saved sources are available to the ranker. search_keys records the historical retrieval volume.
     const funnel = funnelCounts("saved_sources", searchKeys, [rank], input.assessments.length, input.assessments.length);
-    return [preset.id, enrichSnapshot(preset, { ...input, search_keys: searchKeys, funnel_raw: funnel }, tags, { local: true })];
+    const enriched = enrichSnapshot(preset, { ...input, search_keys: searchKeys, funnel_raw: funnel }, tags, { local: true });
+    return [preset.id, await guardPresetSnapshot(preset, enriched, tags, { llm })];
   }));
   for (const [id, payload] of updates) {
     await writeSnapshot(id, payload);
@@ -1208,14 +1248,16 @@ async function refreshPreset(preset, zhihu, llm) {
 
   payload.funnel_raw = funnelCounts("refresh_candidates", searchKeys, rankingRounds, grounded.length, selected.length);
   const enriched = enrichSnapshot(preset, payload, allowedTags);
-  await writeSnapshot(preset.id, enriched);
-  printSnapshotStats(preset.id, enriched);
+  const guarded = await guardPresetSnapshot(preset, enriched, allowedTags, { llm });
+  await writeSnapshot(preset.id, guarded);
+  printSnapshotStats(preset.id, guarded);
 
   const finalStats = summarize(selected);
-  console.log(`  最终入选：total=${finalStats.total} (a=${finalStats.a}, b=${finalStats.b}), stagesA=${JSON.stringify(finalStats.stagesA)}, stagesB=${JSON.stringify(finalStats.stagesB)}, regrets=${synthesis.map.regrets.length}, questions=${recommendedQuestions.length}, read=${searchKeys.length}`);
+  console.log(`  最终入选：total=${finalStats.total} (a=${finalStats.a}, b=${finalStats.b}), stagesA=${JSON.stringify(finalStats.stagesA)}, stagesB=${JSON.stringify(finalStats.stagesB)}, regrets=${guarded.synthesis?.map?.regrets?.length ?? 0}, questions=${recommendedQuestions.length}, read=${searchKeys.length}`);
 }
 
 async function main() {
+  try { loadEnvFile(); } catch (error) { if (error.code !== "ENOENT") throw error; }
   const args = process.argv.slice(2).map((s) => s.trim()).filter(Boolean);
   const local = args.includes("--upgrade-local");
   const validIds = new Set(presets.map((p) => p.id));
