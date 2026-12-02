@@ -3,8 +3,9 @@
 import { compareHtml, esc } from "./cards.js";
 import { saveMapPoster } from "./map-export.js";
 import { buildModel, createRenderer, layoutTree, otherRoadMatches } from "./tree.js";
+import { mountTalk } from "./talk-view.js";
 import {
-  applyExpansion, closeLater, concernNote, laterState, miniMapSvg, openLater, roadEndHtml, showCard, stagesHtml, trunkCards,
+  applyExpansion, closeLater, concernNote, laterState, miniMapSvg, openLater, roadFactsHtml, showCard, stagesHtml, trunkCards,
   walkContext
 } from "./walk.js";
 
@@ -41,6 +42,7 @@ export function mountWalk(root, ctx) {
   let docked = null;
   let miniDrawn = "";
   let drawing = null; // 刚打开、正在描出来的支路
+  let talkView = null; // 路尽头的问看山和圆桌
   const revealed = new Set();
   const timers = new Map();
   const later = (fn, ms) => {
@@ -282,9 +284,9 @@ export function mountWalk(root, ctx) {
   // focus：重画完把焦点放到哪（选择器）。不给就还给重画前拿着焦点的那一个
   function rerender({ anchor = null, focus = null, data = false } = {}) {
     if (!alive) return;
-    const roadEnd = root.querySelector("#roadEnd");
-    // 路尽头只在数据变了时重画
-    const keep = focus ? { selector: focus, nth: 0 } : focusMemo(data ? [stagesEl, roadEnd] : [stagesEl]);
+    const facts = root.querySelector("#roadFacts");
+    // 路尽头的归纳只在数据变了时重画；下面问看山和圆桌的对话不跟着重画
+    const keep = focus ? { selector: focus, nth: 0 } : focusMemo(data ? [stagesEl, facts] : [stagesEl]);
     model = buildModel(journey, ctx.userNodes());
     const context = walkContext({ journey, model, view, now: ctx.now, pathShown: ctx.side(), revealed });
     stagesEl.innerHTML = stagesHtml(context);
@@ -296,8 +298,9 @@ export function mountWalk(root, ctx) {
     buildRoads();
     noteConcerns();
     if (data) {
-      roadEnd.innerHTML = roadEndHtml(model, journey, ctx.now);
+      facts.innerHTML = roadFactsHtml(model, journey, ctx.now);
       countCards();
+      talkView?.refresh();
     }
     if (keep) root.querySelectorAll(keep.selector)[keep.nth]?.focus({ preventScroll: true });
   }
@@ -382,11 +385,22 @@ export function mountWalk(root, ctx) {
     view.busy.add(key);
     view.errors.delete(key);
     rerender({ anchor, focus: inSpot(from, ".next-busy") });
+    const { grown, usable, failure } = await fetchExpansion(from, key);
+    if (failure) view.errors.set(key, failure);
+    // 请求回来时可能已经离开过这一屏：交给此刻页面上的那个画面去画
+    if (!alive) return ctx.settled({ from, grown, result: usable });
+    settle({ from, grown });
+    if (grown && from.type === "later") walkInto(id);
+  }
+
+  // 去后端现找，结果记到旅程上。hint 是问看山时的原问题，只用来多搜一路
+  async function fetchExpansion(from, key, hint) {
     let failure = "";
+    let limited = false;
     let grown = false;
     let usable = null;
     try {
-      const result = await ctx.api(`/api/journeys/${encodeURIComponent(journey.id)}/expand`, { from });
+      const result = await ctx.api(`/api/journeys/${encodeURIComponent(journey.id)}/expand`, hint ? { from, hint } : { from });
       if (result?.status === "none" || (result?.status === "grown" && Array.isArray(result.tree?.pins))) {
         usable = result;
         grown = applyExpansion(journey, view, from, result);
@@ -395,14 +409,36 @@ export function mountWalk(root, ctx) {
         failure = EXPAND_FAILED;
       }
     } catch (error) {
-      failure = LIMIT_CODES.includes(error.code) && error.message ? error.message : EXPAND_FAILED;
+      limited = LIMIT_CODES.includes(error.code) && Boolean(error.message);
+      failure = limited ? error.message : EXPAND_FAILED;
     }
     view.busy.delete(key);
-    if (failure) view.errors.set(key, failure);
-    // 请求回来时可能已经离开过这一屏：交给此刻页面上的那个画面去画
-    if (!alive) return ctx.settled({ from, grown, result: usable });
-    settle({ from, grown });
-    if (grown && from.type === "later") walkInto(id);
+    return { grown, usable, failure, limited };
+  }
+
+  // 问看山时图上没人讲过：拿原问题去那一步现找。人还在路尽头，长出新人时别让页面跳走
+  async function seek(pinId, hint) {
+    const from = { type: "pin", pinId };
+    const key = `pin:${pinId}`;
+    if (view.busy.has(key)) return { status: "failed", message: "这一步正在找，等它找完再试。", retry: true };
+    const before = new Set(journey.cards.map((card) => card.id));
+    view.busy.add(key);
+    view.errors.delete(key);
+    rerender({ anchor: keepInPlace("#endTalk") });
+    const { grown, usable, failure, limited } = await fetchExpansion(from, key, hint);
+    if (alive) rerender({ anchor: keepInPlace("#endTalk"), data: grown });
+    else ctx.settled({ from, grown, result: usable });
+    if (failure) return { status: "failed", message: failure, retry: !limited };
+    const added = journey.cards.filter((card) => !before.has(card.id)).map((card) => card.id);
+    return added.length ? { status: "grown", added } : { status: "none" };
+  }
+
+  // 问看山说图上没人讲这一步：你走过的话，从这一步写起
+  function talkMine(pinId) {
+    const pin = model.pins.get(pinId);
+    ctx.contribute(pin
+      ? { journeyId: journey.id, title: journey.title, path: pin.path, pinId: pin.id, pinLabel: pin.label, afterCardId: null, stage: null }
+      : null);
   }
 
   // 深挖有了结果，画出来
@@ -435,7 +471,7 @@ export function mountWalk(root, ctx) {
     reveal(stop);
     faceSide(card.path);
     const voice = stop.querySelector(".voice");
-    stop.scrollIntoView({ block: "center", behavior: behavior() });
+    stop.scrollIntoView({ block: stop.getBoundingClientRect().height > window.innerHeight * 0.6 ? "start" : "center", behavior: behavior() });
     voice.focus({ preventScroll: true });
     voice.classList.add("flash");
     later(() => voice.classList.remove("flash"), 1900);
@@ -649,6 +685,10 @@ export function mountWalk(root, ctx) {
 
   buildRoads();
   resize.observe(journeyEl);
+  talkView = mountTalk(root.querySelector("#endTalk"), {
+    journey, view, tourBar: root.querySelector("#tourBar"), model: () => model, calm: ctx.calm, kanshan: ctx.kanshan,
+    goTo: (cardId) => { closeDock(); goTo(cardId); }, seek, contribute: talkMine, profile: ctx.profile, boundaryHtml: ctx.boundaryHtml
+  });
 
   if (ctx.landing) {
     const node = ctx.userNodes().find((item) => item.id === ctx.landing);
@@ -689,6 +729,7 @@ export function mountWalk(root, ctx) {
     settle,
     destroy() {
       alive = false;
+      talkView?.destroy();
       timers.forEach((_, id) => clearTimeout(id));
       overview?.close();
       resize.disconnect();

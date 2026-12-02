@@ -567,6 +567,106 @@ mark.m-concern { text-decoration: underline wavy var(--ink); text-decoration-thi
 .end-cta { display: flex; flex-wrap: wrap; justify-content: center; gap: 14px; }
 .end-cta .btn { min-height: 52px; padding: 0 28px; font-size: 17px; }
 
+/* 路尽头：问看山和圆桌。AI 写的字用虚线描边的浅底，不用真人原话那张白纸卡的样子 */
+.road-facts > * + * { margin-top: 104px; }
+.end-talk { display: grid; gap: 88px; }
+.road-end .end-talk h2 { font-size: clamp(24px, 3.2vw, 38px); }
+.end-talk .ai-mark { color: var(--pine); }
+.end-talk :focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
+.talk-guide { padding: clamp(20px, 3.6vw, 34px); border: 1.5px solid var(--line); border-radius: 22px; background: var(--paper); box-shadow: 0 30px 64px -46px rgba(15, 23, 38, .42); }
+.talk-head { display: flex; align-items: center; gap: 16px; }
+.talk-kanshan { width: 64px; height: 64px; flex: none; mix-blend-mode: multiply; }
+.talk-head p, .talk-debate header > p { margin-top: 6px; font-size: 15px; line-height: 1.7; color: var(--ink-soft); }
+.talk-head .ai-mark, .talk-debate header .ai-mark { margin-left: 6px; white-space: nowrap; }
+.talk-thread, .debate-thread { display: flex; flex-direction: column; gap: 18px; }
+.talk-thread { margin-top: 22px; }
+.debate-thread { margin-top: 28px; }
+.talk-thread:empty, .debate-thread:empty { display: none; margin-top: 0; }
+.talk-item { display: flex; flex-direction: column; gap: 12px; scroll-margin-top: calc(var(--top-h) + 18px); }
+.talk-item:focus { outline: none; }
+.talk-in { animation: talkIn .55s var(--ease) both; }
+@keyframes talkIn { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
+.talk-me { align-self: flex-end; max-width: min(100%, 36em); padding: 12px 18px; border-radius: 20px 20px 6px 20px; background: var(--ink); color: var(--paper); font-size: 16px; line-height: 1.65; overflow-wrap: anywhere; }
+.talk-ai { align-self: flex-start; max-width: min(100%, 42em); padding: 16px 20px 18px; border: 1.5px dashed var(--ink); border-radius: 20px 20px 20px 6px; background: var(--mist); overflow-wrap: anywhere; }
+.talk-ai > header { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-bottom: 8px; }
+.talk-ai > header b { font-family: var(--display); font-weight: 900; font-size: 17px; }
+.talk-points { margin: 0; padding: 0; list-style: none; }
+.talk-points li + li { margin-top: 14px; }
+.talk-points p, .talk-gap, .talk-found, .talk-ai > p { font-size: 16.5px; line-height: 1.75; }
+.talk-advice { margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--line); font-size: 16px; line-height: 1.7; }
+.talk-advice b { margin-right: 10px; font-family: var(--display); font-weight: 900; }
+.talk-names { display: flex; flex-wrap: wrap; gap: 2px 16px; margin-top: 6px; }
+.talk-bud { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 10px; font-size: 14.5px; color: var(--ink-soft); }
+.talk-bud i { width: 14px; height: 14px; flex: none; border: 3px solid var(--road); border-radius: 50%; }
+.talk-bud .link { min-height: 32px; color: var(--ink); }
+.talk-wait { display: flex; align-items: center; gap: 10px; font-size: 15px; color: var(--ink-soft); }
+.talk-wait i { width: 9px; height: 9px; flex: none; border-radius: 50%; background: var(--ink); animation: liveDotBreath 1.2s ease-in-out infinite; }
+.talk-note { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; font-size: 15.5px; line-height: 1.7; }
+.talk-note .btn { min-height: 40px; padding: 0 18px; font-size: 14.5px; }
+.talk-ai .talk-note, .talk-ai .talk-wait { margin-top: 2px; }
+.tour-list { margin: 10px 0 16px; padding-left: 1.5em; }
+.tour-list li { margin-top: 10px; }
+.tour-list p { font-size: 15.5px; line-height: 1.7; }
+.talk-form { margin-top: 18px; }
+.talk-row { display: flex; gap: 10px; align-items: stretch; }
+.talk-row input { flex: 1; min-width: 0; min-height: 48px; padding: 0 18px; border: 1.5px solid var(--line); border-radius: 999px; background: var(--mist); color: var(--ink); font: inherit; font-size: 15.5px; transition: background .25s, border-color .25s; }
+.talk-row input:focus { background: var(--paper); border-color: var(--ink); }
+.talk-row input:disabled { opacity: .7; cursor: progress; }
+.talk-row .btn { min-height: 48px; padding: 0 22px; font-size: 15.5px; flex: none; }
+.talk-error { margin-top: 10px; font-size: 14.5px; font-weight: 600; }
+.talk-error[hidden] { display: none; }
+.talk-tour-btn { margin-top: 16px; }
+.talk-guide .boundary-card, .debate-thread .boundary-card { margin: 4px 0 0; max-width: none; }
+
+.talk-debate header h2 { max-width: 16em; }
+.cast { display: flex; flex-wrap: wrap; gap: 10px 26px; margin: 22px 0 0; padding: 0; list-style: none; }
+.cast li { display: inline-flex; align-items: center; gap: 8px; font-size: 14.5px; color: var(--ink-soft); }
+.cast b { font-family: var(--display); font-weight: 900; font-size: 18px; color: var(--ink); }
+.cast .blaze { width: 8px; height: 24px; }
+.blaze.c { background: var(--ink); }
+.debate-ask { margin-top: 30px; font-family: var(--display); font-weight: 900; font-size: 20px; }
+.doubt-options { display: flex; flex-wrap: wrap; gap: 9px; margin: 12px 0 16px; }
+.chip { padding: 8px 16px; border: 1.5px solid var(--line); border-radius: 999px; background: var(--paper); color: var(--ink); font-size: 14.5px; line-height: 1.45; text-align: left; overflow-wrap: anywhere; transition: border-color .25s, background .25s, color .25s; }
+.chip:hover, .chip[aria-pressed="true"] { border-color: var(--ink); background: var(--ink); color: var(--paper); }
+.turn { width: min(100%, 38em); padding: 14px 20px 18px; border-radius: 20px; background: var(--paper); box-shadow: 0 26px 50px -34px rgba(15, 23, 38, .45); overflow-wrap: anywhere; }
+.turn-a { align-self: flex-start; width: min(92%, 38em); border-bottom-left-radius: 6px; }
+.turn-b { align-self: flex-end; width: min(92%, 38em); border-bottom-right-radius: 6px; }
+.turn-c { align-self: center; background: var(--ink); color: var(--paper); }
+.turn > header { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-bottom: 8px; }
+.turn > header .blaze { width: 7px; height: 22px; }
+.turn > header b { font-family: var(--display); font-weight: 900; font-size: 17px; }
+.turn > header small { font-size: 13px; color: var(--ink-soft); }
+.turn > header .ai-mark { padding: 0 9px; font-size: 12px; }
+.turn-c > header small, .turn-c .basis { color: rgba(255, 255, 255, .76); }
+.turn-c .basis-who, .turn-c .ai-mark { color: var(--paper); }
+.turn-c :focus-visible { outline-color: var(--paper); }
+.turn-point + .turn-point { margin-top: 12px; }
+.turn-point p { font-size: 16px; line-height: 1.75; }
+.turn-to { margin-right: 6px; font-weight: 700; }
+.verdict { align-self: stretch; padding: 24px 28px 28px; border: 2px solid var(--ink); border-radius: 26px 26px 26px 6px; background: var(--paper); overflow-wrap: anywhere; }
+.verdict:focus { outline: none; }
+.verdict > header { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; }
+.verdict > header b { padding: 3px 14px; border: 2px solid var(--ink); border-radius: 6px; font-family: var(--display); font-weight: 900; font-size: 15px; transform: rotate(-2deg); }
+.verdict > header small { font-size: 13px; color: var(--ink-soft); }
+.verdict h4 { margin-top: 20px; font-size: 14px; font-weight: 600; color: var(--ink-soft); }
+.verdict-reasons { margin: 4px 0 0; padding: 0; list-style: none; }
+.verdict-reasons li { margin-top: 10px; }
+.verdict p { font-size: 16px; line-height: 1.75; }
+.verdict .verdict-line { display: flex; align-items: flex-start; gap: 12px; margin-top: 16px; font-family: var(--display); font-weight: 900; font-size: clamp(20px, 2.6vw, 27px); line-height: 1.6; }
+.verdict-line .blaze { width: 9px; height: 30px; margin-top: 6px; }
+
+/* 带路：停在屏幕下方，一位一位往下走 */
+.tour-bar { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px 24px; padding-block: 12px 14px; }
+.tour-who { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; font-family: var(--display); font-size: 18px; }
+.tour-who .blaze { width: 7px; height: 20px; }
+.tour-step { font-family: var(--body, inherit); font-size: 13px; color: var(--ink-soft); }
+.tour-why { margin-top: 2px; font-size: 15.5px; line-height: 1.6; }
+.tour-why small { margin-left: 10px; font-size: 12.5px; color: var(--pine); }
+.tour-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.tour-actions .btn { min-height: 42px; padding: 0 20px; font-size: 15px; }
+/* 带路时卡片往上留出带路条的高度，别让它把卡的底部盖住 */
+.touring .stop { scroll-margin-bottom: 150px; }
+
 /* 小地图：整棵树淡淡画着，走过、展开过的部分上色 */
 .minimap { position: fixed; right: 8px; bottom: 16px; z-index: 8; width: 76px; padding: 6px 0 4px; border: 1.5px solid var(--line); border-radius: 14px; background: rgba(255, 255, 255, .92); }
 .minimap[hidden] { display: none; }
@@ -741,6 +841,10 @@ g.tn-chip:hover .tn-body { scale: 1.08; }
 .sample-dots { display: flex; flex-wrap: wrap; gap: 7px; max-width: 330px; }
 .sample-dots i { width: 14px; height: 14px; border-radius: 50%; background: var(--road); opacity: 0; animation: pop .5s var(--ease) forwards; animation-delay: calc(var(--i) * 40ms + 240ms); }
 .sample p { font-family: var(--display); font-weight: 700; font-size: clamp(18px, 2.2vw, 24px); line-height: 1.55; }
+.sample-later { display: grid; gap: 6px; margin: 14px 0 0; padding: 0; list-style: none; font-size: 15px; line-height: 1.6; color: var(--ink-soft); }
+.sample-later li { display: flex; align-items: center; gap: 10px; }
+.sample-later .blaze { width: 5px; height: 18px; }
+.sample-mine { display: inline-block; margin-top: 8px; font-size: 15px; color: var(--ink); }
 .cta-row { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 44px; }
 .cta-row.center { justify-content: center; }
 
@@ -997,6 +1101,15 @@ g.tn-chip:hover .tn-body { scale: 1.08; }
   .road-end > * + * { margin-top: 72px; }
   .end-regrets { padding: 26px 20px 30px; border-radius: 24px; }
   .end-cta { flex-direction: column; align-items: center; }
+  .end-talk { gap: 64px; }
+  .talk-row { flex-direction: column; }
+  .talk-head { align-items: flex-start; gap: 12px; }
+  .talk-kanshan { width: 52px; height: 52px; }
+  .turn-a, .turn-b { width: 90%; }
+  .verdict { padding: 20px 18px 22px; }
+  .tour-bar { grid-template-columns: 1fr; }
+  .touring .stop { scroll-margin-bottom: 230px; }
+  .road-facts > * + * { margin-top: 72px; }
   .sample { grid-template-columns: 1fr; }
   .search-guide { width: 64px; height: 64px; }
   /* 手机上原话和对照从底部抽出来 */
@@ -1027,7 +1140,8 @@ g.tn-chip:hover .tn-body { scale: 1.08; }
   .unfinished::after,
   .btn.is-loading,
   .live-dot,
-  .next-busy i { animation: none; }
+  .next-busy i,
+  .talk-wait i { animation: none; }
   .fork:not(.go) .fork-art *, .fork:not(.go) .rise { animation-play-state: running; }
   ::view-transition-old(root), ::view-transition-new(root) { animation: none; }
 }

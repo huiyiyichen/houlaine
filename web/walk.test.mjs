@@ -379,20 +379,25 @@ describe("走一遍：支路", () => {
     for (const sign of signs) assert.match(text(sign), /看山归纳/);
   });
 
-  test("“后来呢？”单独成按钮；接不下去时写明原因，并能自己来说", () => {
+  test("“后来呢？”单独成按钮；没有后来的卡下面什么都不放；找过没人的写明原因，并能自己来说", () => {
     const journey = sample();
     const model = buildModel(journey);
     const { page } = render(journey, newWalkView());
     const next = (id) => byClass(stopOf(page, id), "voice-next")[0];
     assert.equal(byClass(next("a1"), "later-btn")[0].attrs["aria-expanded"], "false");
     assert.equal(byClass(article(page, "a1"), "later-btn").length, 0);
-    assert.match(text(next("b1")), /这段摘要里还没核对出后来/);
+    // 没有后来的卡：不放那一行，也没有“我走过，我来说”（这件事在路尽头集中说一次）
+    assert.equal(next("b1"), undefined);
+    assert.equal(buttons(stopOf(page, "b1"), "data-bud").length, 0);
+    assert.equal(byClass(stopOf(page, "b1"), "walk-bud").length, 0);
+    // 找过没人的卡：还是写明原因，能自己来说
     assert.match(text(next("b2")), /还没找到走到这一步的人/);
-    for (const id of ["b1", "b2"]) {
-      assert.equal(buttons(next(id), "data-bud").length, 1);
-      assert.equal(byClass(next(id), "later-btn").length, 0);
-    }
+    assert.equal(buttons(next("b2"), "data-bud").length, 1);
+    assert.equal(byClass(next("b2"), "later-btn").length, 0);
     assert.equal(laterState(model, newWalkView(), "a5"), "no-later");
+    // 整页不再出现旧的那句，也没有哪个按钮带着“摘要”“核对”
+    assert.doesNotMatch(text(page), /摘要|核对出/);
+    assert.equal(buttons(page, "data-bud").length, 1, "整页只剩找过没人的那一张卡上有这个按钮");
   });
 
   test("主路上不放“再找几个”，支路的路牌下才有", () => {
@@ -564,6 +569,27 @@ describe("走一遍：你写的那一段和小地图", () => {
 describe("路尽头", () => {
   const ended = (journey) => parse(roadEndHtml(buildModel(journey), journey, 2026));
 
+  test("没读到后来的人：每条路一句大白话，数目对得上，入口只放一处", () => {
+    const journey = sample();
+    const block = byClass(ended(journey), "sample-later")[0];
+    const rows = all(block, (node) => node.tag === "li").map(text);
+    assert.deepEqual(rows, [
+      "读博：其中 2 位的回答我们只拿到一小段，没读到他们的后来。",
+      "去工作：其中 1 位的回答我们只拿到一小段，没读到他们的后来。"
+    ]);
+    assert.doesNotMatch(text(block), /摘要|核对|没说/);
+    assert.equal(buttons(byClass(ended(journey), "sample")[0], "data-contribute-other").length, 1);
+    assert.equal(byClass(ended(journey), "sample-mine").length, 1);
+    // 有一条路都读到了后来：那一条不写；两条都有：整块不放，也没有入口
+    journey.cards.filter((item) => item.path === "b").forEach((item) => { item.later = { quote: "有后来。" }; });
+    assert.deepEqual(all(byClass(ended(journey), "sample-later")[0], (node) => node.tag === "li").map(text),
+      ["读博：其中 2 位的回答我们只拿到一小段，没读到他们的后来。"]);
+    journey.cards.forEach((item) => { item.later = { quote: "有后来。" }; });
+    const none = ended(journey);
+    assert.equal(byClass(none, "sample-later").length, 0);
+    assert.equal(byClass(none, "sample-mine").length, 0);
+  });
+
   test("有人后悔吗：标明由 AI 写成、不加引号，依据点得到人；没有依据的不放", () => {
     const journey = sample();
     journey.map.regrets = [
@@ -621,15 +647,17 @@ describe("路尽头", () => {
     assert.equal(byClass(page, "road-end").length, 1);
   });
 
-  test("顺序是样本说明、后悔、换路、轮到你；不放带路和圆桌的占位", () => {
+  test("顺序是样本说明、后悔、换路，再是问看山和圆桌的位置，最后是轮到你", () => {
     const journey = sample();
     journey.map.regrets = [{ path: "a", text: "有人后悔。", from: ["a1"] }];
     journey.cards[0].transition = { from: "b", to: "a", summary: "回来读博。" };
     journey.tree.switches = [{ cardId: "a1" }];
     const section = byClass(ended(journey), "road-end")[0];
-    assert.deepEqual(section.children.filter((child) => child.tag).map((child) => classes(child)[0]),
-      ["sample", "end-regrets", "end-turns", "end-cta"]);
-    assert.doesNotMatch(text(section), /圆桌|带路/);
+    const kids = (node) => node.children.filter((child) => child.tag).map((child) => classes(child)[0]);
+    assert.deepEqual(kids(section), ["road-facts", "end-talk", "end-cta"]);
+    assert.deepEqual(kids(byClass(section, "road-facts")[0]), ["sample", "end-regrets", "end-turns"]);
+    // 问看山和圆桌的内容是页面挂上去之后才有的，数据变了重画前三块时不会碰它们
+    assert.equal(byClass(section, "end-talk")[0].children.length, 0);
     assert.match(text(byClass(section, "sample")[0]), /一共 9 段知乎经历：读博 7 段，去工作 2 段/);
   });
 });

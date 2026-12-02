@@ -248,18 +248,18 @@ function nextHtml(ctx, cardId) {
     main = searching("看山正在去知乎找走到这一步的人…");
   } else if (state === "error") {
     main = inlineError(view.errors.get(`later:${cardId}`), `data-later="${id}"`, `data-bud="${id}"`);
-  } else {
+  } else if (state === "none-found") {
     main = `<div class="walk-bud" tabindex="-1"><i aria-hidden="true"></i><p>${BUD_REASONS[state]}</p>` +
       `<button type="button" class="link" data-bud="${id}">我走过，我来说</button></div>`;
   }
+  // 没有后来的卡下面什么都不放：这件事每条路在路尽头集中说一次（noLaterHtml），不在每张卡下面重复
   const hidden = ctx.hidden.get(cardId);
   const matches = view.concernsOn.size && otherRoadMatches(model, cardId).some(({ key }) => view.concernsOn.has(key));
-  return '<div class="voice-next">' + main +
-    (matches ? `<button type="button" class="link next-compare" data-compare="${id}">看另一条路上的</button>` : "") +
+  const extras = (matches ? `<button type="button" class="link next-compare" data-compare="${id}">看另一条路上的</button>` : "") +
     (hidden
       ? `<button type="button" class="next-hidden" data-goto="${esc(hidden.cardIds[0])}">支路里还有 ${hidden.cardIds.length} 个提到${quoted(model, hidden.keys)}的人</button>`
-      : "") +
-    "</div>";
+      : "");
+  return main || extras ? `<div class="voice-next">${main}${extras}</div>` : "";
 }
 
 // 换了人一定经过路牌：你写的这一段和上面那个人之间用点线和一块小路牌隔开
@@ -347,6 +347,17 @@ const placedCards = (model) => {
 };
 const pathName = (model, path) => model.paths[path]?.name ?? "";
 
+// 没读到后来的人：卡下面不再一张张写，每条路在这里说一句。只是我们没拿到全文，不说成“他们没说”。
+// 数的是页面上排着的人里没有“后来”的（和 laterState 的 "no-later" 是同一个条件）。
+export function noLaterHtml(model) {
+  const cards = placedCards(model);
+  const rows = PATHS.map((path) => ({ path, n: cards.filter((card) => card.path === path && !card.later?.quote).length })).filter(({ n }) => n);
+  if (!rows.length) return "";
+  return '<ul class="sample-later">' + rows.map(({ path, n }) =>
+    `<li><i class="blaze ${path}" aria-hidden="true"></i><span>${esc(pathName(model, path))}：其中 ${n} 位的回答我们只拿到一小段，没读到他们的后来。</span></li>`).join("") +
+    '</ul><button type="button" class="link sample-mine" data-contribute-other>我走过，我来说</button>';
+}
+
 // 样本说明：一个点是一段经历。
 export function sampleHtml(model) {
   const cards = placedCards(model);
@@ -354,11 +365,16 @@ export function sampleHtml(model) {
   const dots = [...cards].sort((l, r) => l.path.localeCompare(r.path))
     .map((card, i) => `<i class="path-${card.path}" style="--i:${i}"></i>`).join("");
   return `<div class="sample-dots" aria-hidden="true">${dots}</div>` +
-    `<p>这两条路上一共 ${cards.length} 段知乎经历：${esc(pathName(model, "a"))} ${count("a")} 段，${esc(pathName(model, "b"))} ${count("b")} 段。</p>`;
+    '<div class="sample-text">' +
+    `<p>这两条路上一共 ${cards.length} 段知乎经历：${esc(pathName(model, "a"))} ${count("a")} 段，${esc(pathName(model, "b"))} ${count("b")} 段。</p>` +
+    noLaterHtml(model) + "</div>";
 }
 
+// 页面上排着的人（不管收没收起来），点名字走得回去的就是这些
+export const placedIds = (model) => new Set(placedCards(model).map((card) => card.id));
+
 // “依据：某某”：点名字走回那张卡。只列页面上走得到的人。
-function basisHtml(model, ids, onPage) {
+export function basisHtml(model, ids, onPage) {
   return '<p class="basis"><span>依据：</span>' + ids.map((id) =>
     onPage.has(id) ? `<button type="button" class="basis-who" data-goto="${esc(id)}">${esc(authorOf(model.cards.get(id)))}</button>` : ""
   ).join("") + "</p>";
@@ -400,10 +416,15 @@ export function turnsHtml(model, journey, now) {
     }).join("") + "</ul></section>";
 }
 
+// 数据变了要重画的几块；下面问看山和圆桌的对话不能跟着重画，单独放
+export function roadFactsHtml(model, journey, now) {
+  return `<div class="sample">${sampleHtml(model)}</div>` + regretsHtml(model, journey) + turnsHtml(model, journey, now);
+}
+
 export function roadEndHtml(model, journey, now) {
   return '<section class="road-end" aria-label="走到头了">' +
-    `<div class="sample">${sampleHtml(model)}</div>` +
-    regretsHtml(model, journey) + turnsHtml(model, journey, now) +
+    `<div class="road-facts" id="roadFacts">${roadFactsHtml(model, journey, now)}</div>` +
+    '<div class="end-talk" id="endTalk"></div>' +
     '<div class="end-cta"><button type="button" class="btn" data-contribute-other>轮到看山问你：后来呢</button>' +
     '<button type="button" class="btn quiet" data-overview>看整张图</button></div></section>';
 }
@@ -453,6 +474,7 @@ export function walkHtml(ctx, { heading, sparseHtml = "", walkerSrc }) {
     `<div class="onward">${counts[other] ? `<button type="button" class="btn quiet mobile-switch-path" data-path="${other}">换看「${esc(pathName(model, other))}」（${counts[other]} 段）</button>` : ""}</div></div>` +
     `<div id="roadEnd">${roadEndHtml(model, ctx.journey, ctx.now)}</div>` +
     '<div class="dock" id="dock" role="dialog" aria-labelledby="dockTitle" tabindex="-1" hidden></div>' +
+    '<div class="dock tour-bar" id="tourBar" role="dialog" aria-label="看山带路" tabindex="-1" hidden></div>' +
     '<button type="button" class="minimap" id="minimap" data-overview aria-label="看整张图" hidden></button></section>';
 }
 

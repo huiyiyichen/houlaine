@@ -24,7 +24,6 @@ export function isArticleUrl(url, kind) {
 }
 
 export const BUD_REASONS = {
-  "no-later": "这段摘要里还没核对出后来",
   "none-found": "还没找到走到这一步的人"
 };
 

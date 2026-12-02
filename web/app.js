@@ -1119,6 +1119,16 @@ import { applyExpansion, newWalkView, trunkCards, walkContext, walkHtml } from "
     });
   }
 
+  // 问看山和圆桌带上你的处境和打开着的“在意什么”。处境就是追问页上“你说”那一行，不是这个路口就不带
+  function guideProfile(journey) {
+    var outline = state.outline;
+    var said = outline && outline.title === journey.title ? (outline.situation || state.situation || "") : "";
+    return {
+      situation: Array.from(String(said)).slice(0, 500).join(""),
+      concernsOn: Array.from(viewFor(journey.id).concernsOn)
+    };
+  }
+
   function afterWalk() {
     var root = document.getElementById("walkScreen");
     if (!D || !root) return;
@@ -1137,6 +1147,9 @@ import { applyExpansion, newWalkView, trunkCards, walkContext, walkHtml } from "
       api: api,
       toast: toast,
       persist: persistSession,
+      kanshan: kanshan,
+      profile: function () { return guideProfile(journey); },
+      boundaryHtml: function (boundary, resetAttr) { return renderBoundaryCard(boundary, { resetAttr: resetAttr }); },
       // 深挖回来时发起它的那个画面已经收掉了：此刻要是还在这个路口上，结果记到眼前这一份上，让现在的画面重画
       settled: function (outcome) {
         if (!D || D.id !== journey.id) return;
