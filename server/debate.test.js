@@ -549,7 +549,7 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
 
     const verdictCall = llm.calls.find((c) => c.stage === "c-verdict");
     assert.match(verdictCall.instructions, /because/);
-    assert.match(verdictCall.instructions, /70\s*字/);
+    assert.match(verdictCall.instructions, /55\s*字/); // 提示词里要求写短一些（系统上限仍是 70 字，留余量）
     assert.match(verdictCall.instructions, /because\s*里不要出现“倾向”“偏向”这两个词/);
     assert.match(verdictCall.instructions, /unsure/);
     assert.match(verdictCall.instructions, /决定权/);
