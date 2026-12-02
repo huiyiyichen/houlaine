@@ -5,6 +5,8 @@ node_modules/
 output/
 .playwright-cli/
 cache/crossroads/*.tmp
+# 重做预置数据的暂存输出，看过对比后由总控手动替换
+cache/next/
 
 # 本机应用设置与临时文件，不进仓库
 .claude/
