@@ -539,7 +539,21 @@
           "evidence": "现在为什么后悔了呢？"
         }
       ],
-      "counterExampleId": "answer-5039888346"
+      "counterExampleId": "answer-5039888346",
+      "event": {
+        "quote": "所以，当时也没有再继续读，就选择了工作。"
+      },
+      "later": null,
+      "concerns": [
+        {
+          "key": "钱",
+          "quote": "只是想想再读个博士，毕业起码30岁起步，还没成家立业，对于出身农村的我，没有任何倚仗，很难想象30岁的时候自己不仅没有给父母一个交代，连自己也没有。"
+        },
+        {
+          "key": "怕后悔",
+          "quote": "现在为什么后悔了呢？"
+        }
+      ]
     },
     {
       "key": "article:140535484",
@@ -580,7 +594,27 @@
           "evidence": "导师也很器重，"
         }
       ],
-      "counterExampleId": "answer-2099269123393983265"
+      "counterExampleId": "answer-2099269123393983265",
+      "event": {
+        "quote": "本人女，去年硕士毕业，专业比较冷门，工作也不好找，匆匆忙忙找了个私企，到现在工作快一年了，待遇很低，做的工作跟专业没啥相关，天天想着辞职，但由于疫情形势也不好，所以一直纠结一直down。"
+      },
+      "later": {
+        "quote": "但现在我又很后悔，主要是工作没有达到自己的要求吧，浑浑噩噩，没什么拼劲。"
+      },
+      "concerns": [
+        {
+          "key": "导师",
+          "quote": "当时读硕士是保送的，还可以直博，导师也很器重，但不知道当时怎么想的，一门心思想毕业，不想读博。"
+        },
+        {
+          "key": "怕不适合",
+          "quote": "突然一个念头又想去读博，但是博士毕竟压力也很大，好纠结好纠结啊。"
+        },
+        {
+          "key": "怕后悔",
+          "quote": "但现在我又很后悔，主要是工作没有达到自己的要求吧，浑浑噩噩，没什么拼劲。"
+        }
+      ]
     },
     {
       "key": "answer:38606421868",
@@ -695,7 +729,23 @@
           "evidence": "本着保守安全的考虑还是选择了走向工作岗位。"
         }
       ],
-      "counterExampleId": "answer-2938121080"
+      "counterExampleId": "answer-2938121080",
+      "event": {
+        "quote": "每天干着重复而又技术含量不高的工作，第一年试用期工资也就4000块钱，想要往上爬毫无疑问还是需要博士学位的。"
+      },
+      "later": {
+        "quote": "但实际工作之后并不开心，看到男朋友博士毕业入职高校还是挺羡慕的。"
+      },
+      "concerns": [
+        {
+          "key": "怕不适合",
+          "quote": "但是最后在百般犹豫之下我还是退出了硕博连读，有对毕不了业的恐惧，也有对年龄的焦虑，有对目前学校水平的不信任，有对自己抗压能力的不自信，本着保守安全的考虑还是选择了走向工作岗位。"
+        },
+        {
+          "key": "怕后悔",
+          "quote": "说实话，还挺后悔没有去读博的。"
+        }
+      ]
     },
     {
       "key": "answer:1972321391626940673",
@@ -792,7 +842,23 @@
           "evidence": "因为后来招聘都要博士以上学历了。"
         }
       ],
-      "counterExampleId": "answer-1452553288"
+      "counterExampleId": "answer-1452553288",
+      "event": {
+        "quote": "硕士在我们这种科室现在就是最底层了，干最累的活，拿最少的钱，编制不给，晋升轮不上，愿意干就干，不干有的是人干。"
+      },
+      "later": {
+        "quote": "在外省漂了三年，钱没挣到，对象没找到，身体却熬坏了，现在最想的是跳槽回老家的三甲医院，能够陪伴在家人身边，但是硕士学历，非应届，大龄单身，热门专业，真的很难。"
+      },
+      "concerns": [
+        {
+          "key": "钱",
+          "quote": "而跟我同年毕业的硕士同学，当年考上了中肿的博士，今年毕业了，回了老家省会二线城市最强三甲医院，回去有人才引进费，有科研启动费，有租房补贴等，刚入职奖金是我的三倍，年终奖是我的三倍，年收入是我的三倍，而我干了三年多的总收入仅相当于他博士毕业一年的收入，羡慕不已！"
+        },
+        {
+          "key": "怕后悔",
+          "quote": "我三年前硕士毕业，当时铁了心不读博，一毕业就进了三甲医院当牛马。"
+        }
+      ]
     },
     {
       "key": "answer:2938121080",
@@ -1748,6 +1814,123 @@
         "target": "regret",
         "path": "b",
         "weight": 1
+      }
+    ]
+  },
+  "tree": {
+    "pins": [
+      {
+        "id": "pin-b-1",
+        "path": "b",
+        "label": "工作与专业不符",
+        "labelByAI": true,
+        "parent": {
+          "type": "trunk"
+        },
+        "cardIds": [
+          "answer-1452553288",
+          "article-140535484"
+        ],
+        "origin": "preset"
+      },
+      {
+        "id": "pin-b-2",
+        "path": "b",
+        "label": "低薪重复无晋升",
+        "labelByAI": true,
+        "parent": {
+          "type": "trunk"
+        },
+        "cardIds": [
+          "answer-3569027654",
+          "answer-5039888346"
+        ],
+        "origin": "preset"
+      },
+      {
+        "id": "pin-b-3",
+        "path": "b",
+        "label": "第 1 到 2 年",
+        "labelByAI": false,
+        "parent": {
+          "type": "trunk"
+        },
+        "cardIds": [
+          "answer-38606421868",
+          "answer-1972321391626940673"
+        ],
+        "origin": "preset"
+      },
+      {
+        "id": "pin-a-1",
+        "path": "a",
+        "label": "5 年以后",
+        "labelByAI": false,
+        "parent": {
+          "type": "trunk"
+        },
+        "cardIds": [
+          "answer-98507822942",
+          "answer-2169547849"
+        ],
+        "origin": "preset"
+      },
+      {
+        "id": "pin-b-4",
+        "path": "b",
+        "label": "5 年以后",
+        "labelByAI": false,
+        "parent": {
+          "type": "trunk"
+        },
+        "cardIds": [
+          "answer-2938121080",
+          "article-265450867"
+        ],
+        "origin": "preset"
+      },
+      {
+        "id": "pin-a-2",
+        "path": "a",
+        "label": "第 1 到 2 年",
+        "labelByAI": false,
+        "parent": {
+          "type": "trunk"
+        },
+        "cardIds": [
+          "article-1917231790097137936",
+          "answer-2459451820",
+          "answer-2099269123393983265"
+        ],
+        "origin": "preset"
+      },
+      {
+        "id": "pin-a-3",
+        "path": "a",
+        "label": "第 3 到 4 年",
+        "labelByAI": false,
+        "parent": {
+          "type": "trunk"
+        },
+        "cardIds": [
+          "answer-2054183918853788008",
+          "article-2101690060118701531"
+        ],
+        "origin": "preset"
+      }
+    ],
+    "switches": [
+      {
+        "cardId": "answer-38606421868"
+      },
+      {
+        "cardId": "answer-2169547849"
+      },
+      {
+        "cardId": "answer-2459451820"
+      },
+      {
+        "cardId": "answer-1972321391626940673"
       }
     ]
   }
