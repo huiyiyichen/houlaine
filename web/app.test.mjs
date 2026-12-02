@@ -15,13 +15,15 @@ const withLater = (id, path, extra) => card(id, path, { later: { quote: `${id} �
 const pin = (id, path, cardIds, parent = { type: "trunk" }) => ({ id, path, label: `岔口${id}`, labelByAI: true, parent, cardIds });
 const under = (cardId) => ({ type: "later", cardId });
 
-// a 路：a1 下面有一条支路（a2）；a3 走到了最前沿。b 路：b1 能现场往下找；b2、b3 没有后来。
+// a 路：a1 下面有一条支路（a2）；a3 走到了最前沿。b 路：b1 能现场往下找；b2、b3 现场找过、没人走到
+// （卡下面的“我走过，我来说”只留在这种卡上；没有后来的卡不放，那件事在路尽头集中说）。
 const journey = () => ({
   id: "t", prepared: true, title: "读博还是工作", paths: { a: { name: "读博" }, b: { name: "去工作" } },
   stages: [{ id: 0, name: "第一年", narration: "" }], gaps: [], concerns: [{ key: "advisor", label: "导师" }],
   cards: [
     withLater("a1", "a", { votes: 9, concerns: [{ key: "advisor", quote: "a1 又说了一句。" }] }), withLater("a2", "a"),
-    withLater("a3", "a"), withLater("b1", "b", { votes: 9 }), card("b2", "b"), card("b3", "b")
+    withLater("a3", "a"), withLater("b1", "b", { votes: 9 }),
+    withLater("b2", "b", { laterSearch: "none" }), withLater("b3", "b", { laterSearch: "none" })
   ],
   tree: {
     pins: [pin("p1", "a", ["a1", "a3"]), pin("p2", "a", ["a2"], under("a1")), pin("q1", "b", ["b1", "b2", "b3"])],

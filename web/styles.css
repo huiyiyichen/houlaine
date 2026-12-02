@@ -841,6 +841,10 @@ g.tn-chip:hover .tn-body { scale: 1.08; }
 .sample-dots { display: flex; flex-wrap: wrap; gap: 7px; max-width: 330px; }
 .sample-dots i { width: 14px; height: 14px; border-radius: 50%; background: var(--road); opacity: 0; animation: pop .5s var(--ease) forwards; animation-delay: calc(var(--i) * 40ms + 240ms); }
 .sample p { font-family: var(--display); font-weight: 700; font-size: clamp(18px, 2.2vw, 24px); line-height: 1.55; }
+.sample-later { display: grid; gap: 6px; margin: 14px 0 0; padding: 0; list-style: none; font-size: 15px; line-height: 1.6; color: var(--ink-soft); }
+.sample-later li { display: flex; align-items: center; gap: 10px; }
+.sample-later .blaze { width: 5px; height: 18px; }
+.sample-mine { display: inline-block; margin-top: 8px; font-size: 15px; color: var(--ink); }
 .cta-row { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 44px; }
 .cta-row.center { justify-content: center; }
 
