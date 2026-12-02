@@ -1205,7 +1205,7 @@ describe("BE-4 返工 1 - 全文风控、危机优先、职业语境、号码脱
     ]);
   });
 
-  test("15. 上限：4 条合格论点和 4 个不同作者合格停靠点，送检和上屏都最多 3 个", async () => {
+  test("15. 上限：4 条合格论点送检和上屏都最多 3 条；4 个不同作者合格停靠点都送检，上屏最多 3 个", async () => {
     const journey = makeJourney({
       cards: [
         { id: "c1", path: "a", author: "林清", text: "第一张卡片原话。" },
@@ -1248,7 +1248,7 @@ describe("BE-4 返工 1 - 全文风控、危机优先、职业语境、号码脱
     assert.equal(askEvents[0].points.length, 3);
     assert.deepEqual(askEvents[0].points.map((p) => p.refs[0]), ["c1", "c2", "c3"]);
 
-    // tour 4 个不同作者合格停靠点 -> 送检 3 个、上屏 3 个
+    // tour 4 个不同作者合格停靠点 -> 多要几个候选，4 个都送检，上屏最多 3 个
     let seenTourItems = null;
     const tourEvents = [];
     await runGuide({
@@ -1273,9 +1273,101 @@ describe("BE-4 返工 1 - 全文风控、危机优先、职业语境、号码脱
       },
       onEvent: (e) => tourEvents.push(e)
     });
-    assert.equal(seenTourItems.length, 3);
+    assert.equal(seenTourItems.length, 4);
     assert.equal(tourEvents[0].type, "tour");
     assert.deepEqual(tourEvents[0].stops.map((s) => s.cardId), ["c1", "c2", "c3"]);
+  });
+
+  test("BE-6：带路通过核对的不到 2 站时再要一轮，凑到最多 3 站；已选的卡不重复；模型不可用不重来", async () => {
+    const journey = makeJourney({
+      cards: [
+        { id: "c1", path: "a", author: "林清", text: "第一张卡片原话。" },
+        { id: "c2", path: "a", author: "周宁", text: "第二张卡片原话。" },
+        { id: "c3", path: "b", author: "陈默", text: "第三张卡片原话。" },
+        { id: "c4", path: "b", author: "赵越", text: "第四张卡片原话。" }
+      ]
+    });
+
+    // 第一轮只留下 1 站 -> 再要一轮；第二轮里重复的 c1 不再选，补上 c3、c4
+    {
+      let calls = 0;
+      const events = [];
+      await runGuide({
+        journey,
+        mode: "tour",
+        llm: {
+          ready: true,
+          async json() {
+            calls++;
+            return calls === 1
+              ? { stops: [{ cardId: "c1", why: "先看林清。" }] }
+              : {
+                  stops: [
+                    { cardId: "c1", why: "重复的林清。" },
+                    { cardId: "c3", why: "再看陈默。" },
+                    { cardId: "c4", why: "接着看赵越。" }
+                  ]
+                };
+          }
+        },
+        guard(items) {
+          return passAllGuard(items);
+        },
+        onEvent: (e) => events.push(e)
+      });
+      assert.equal(calls, 2);
+      assert.equal(events[0].type, "tour");
+      assert.deepEqual(events[0].stops.map((s) => s.cardId), ["c1", "c3", "c4"]);
+    }
+
+    // 第一轮就留下 2 站 -> 不再要第二轮
+    {
+      let calls = 0;
+      const events = [];
+      await runGuide({
+        journey,
+        mode: "tour",
+        llm: {
+          ready: true,
+          async json() {
+            calls++;
+            return { stops: [{ cardId: "c1", why: "先看林清。" }, { cardId: "c3", why: "再看陈默。" }] };
+          }
+        },
+        guard(items) {
+          return passAllGuard(items);
+        },
+        onEvent: (e) => events.push(e)
+      });
+      assert.equal(calls, 1);
+      assert.deepEqual(events[0].stops.map((s) => s.cardId), ["c1", "c3"]);
+    }
+
+    // 第一轮模型就不可用 -> 不重来，直接报 model-unavailable
+    {
+      let calls = 0;
+      const events = [];
+      await runGuide({
+        journey,
+        mode: "tour",
+        llm: {
+          ready: true,
+          async json() {
+            calls++;
+            throw new Error("model down");
+          }
+        },
+        guard(items) {
+          return passAllGuard(items);
+        },
+        onEvent: (e) => events.push(e)
+      });
+      assert.equal(calls, 1);
+      assert.deepEqual(events, [
+        { type: "unavailable", reason: "model-unavailable" },
+        { type: "done" }
+      ]);
+    }
   });
 
   test("16. 建议没过核对时不能出现在 answer 里（advice 为 null，论点照常发）", async () => {
@@ -1494,7 +1586,10 @@ describe("BE-2b：看山带路角色名、说话规矩、ctx.labels 与自称违
         async json(instructions) {
           seenInstructions.push({ mode: "tour", instructions });
           return {
-            stops: [{ cardId: "c1", why: "林清讲了博二卡论文后在导师帮助下毕业。" }]
+            stops: [
+              { cardId: "c1", why: "林清讲了博二卡论文后在导师帮助下毕业。" },
+              { cardId: "c3", why: "陈默退学进电池厂后周末能完整休息。" }
+            ]
           };
         }
       },

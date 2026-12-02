@@ -226,11 +226,12 @@ function createScriptedLlm(handlers) {
   let openPeak = 0;
   let replyPeak = 0;
 
-  function classify(input) {
+  // 追问和结论都是看山发的、输入里没有 path，按提示词区分（追问被挡会重来，不能再按“第几次”猜）
+  function classify(input, instructions) {
     if (input?.rewrite) return "rewrite";
     if (input.path === "a") return Object.hasOwn(input, "ownOpenPoints") ? "a-reply" : "a-open";
     if (input.path === "b") return Object.hasOwn(input, "ownOpenPoints") ? "b-reply" : "b-open";
-    return calls.some((call) => call.stage === "c-ask") ? "c-verdict" : "c-ask";
+    return String(instructions).includes("请下最终判断") ? "c-verdict" : "c-ask";
   }
 
   return {
@@ -239,7 +240,7 @@ function createScriptedLlm(handlers) {
     get openPeak() { return openPeak; },
     get replyPeak() { return replyPeak; },
     async json(instructions, input, signal) {
-      const stage = classify(input);
+      const stage = classify(input, instructions);
       const record = { stage, instructions, input: structuredClone(input), signal };
       calls.push(record);
       inFlight++;
@@ -779,7 +780,7 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
       const conflictSentenceGuard = async (items, ctx) => {
         round++;
         const res = await baseGuard(items, ctx);
-        if (round === 4) {
+        if (round >= 4) { // 第一轮结论和“没过再来一次”的那一轮都冲突，才算结论失败
           const sentenceItem = items.find((item) => item.id === "verdict-sentence");
           res.dropped.push({ item: { id: sentenceItem.id }, problems: ["conflict"] });
         }
@@ -787,7 +788,9 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
       };
 
       await runDebate({ journey, doubt: "怕延毕", llm, guard: conflictSentenceGuard, onEvent: (e) => events.push(e) });
-      assertSingleVerdict(events, { failed: true });
+      // 结论句回执自相矛盾按“没过”处理；整句没过只退回只写倾向的短句，结论本身仍在
+      const verdict = assertSingleVerdict(events, { failed: false });
+      assert.equal(verdict.sentence, `按你说的情况，${AI_ROLES.judge}更倾向去工作这条路。`);
     }
 
     // 6) guard 回执缺少 dropped 或 kept（或任一不是数组）-> 整批算没过
@@ -807,7 +810,7 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
         guard: async (items) => badReceipt(items),
         onEvent: (e) => events.push(e)
       });
-      assert.equal(llm.calls.length, 2, "开场回执缺数组时整批算没过，不应继续调 ask/reply/verdict");
+      assert.equal(llm.calls.length, 4, "开场回执缺数组时整批算没过；两边各重来一次仍缺才报失败，不应继续调 ask/reply/verdict");
       assert.deepEqual(events, [
         { type: "unavailable", reason: "check-failed" },
         { type: "done" }
@@ -826,12 +829,12 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
         llm,
         guard: async (items, ctx) => {
           round++;
-          if (round === 2) return { kept: items };
+          if (round === 2 || round === 3) return { kept: items }; // 追问第一次和重来的那一次回执都缺 dropped
           return baseGuard(items, ctx);
         },
         onEvent: (e) => events.push(e)
       });
-      assert.equal(llm.calls.length, 4);
+      assert.equal(llm.calls.length, 5);
       assert.equal(events.some((e) => e.type === "turn" && (e.phase === "ask" || e.phase === "reply")), false);
       assertSingleVerdict(events, { failed: false });
     }
@@ -878,7 +881,7 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
         llm,
         guard: async (items, ctx) => {
           round++;
-          if (round === 4) return { kept: items };
+          if (round >= 4) return { kept: items }; // 结论第一轮和重来的那一轮回执都缺 dropped
           return baseGuard(items, ctx);
         },
         onEvent: (e) => events.push(e)
@@ -1106,7 +1109,10 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
         guard: createFakeGuard(),
         onEvent: (e) => quotedEvents.push(e)
       });
-      assertSingleVerdict(quotedEvents, { failed: true });
+      // 整句被拦下后只退回短句，未对齐的引号内容不会上屏
+      const quotedVerdict = assertSingleVerdict(quotedEvents, { failed: false });
+      assert.equal(quotedVerdict.sentence, `按你说的情况，${AI_ROLES.judge}更倾向申请海外全奖博士这条路。`);
+      assert.equal(JSON.stringify(quotedEvents).includes("方向一致"), false);
     }
 
     // 3) because 立场检查：命中两条正则之一必须判 verdict failed（含工单点名 3 个必拒原例）
@@ -1133,8 +1139,16 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
       const events = [];
 
       await runDebate({ journey, doubt: "读博还是工作", llm, guard, onEvent: (e) => events.push(e) });
-      assert.equal(guard.calls.length, 3, `because 命中立场检查应在送检前直接判结论失败: ${badBecause}`);
-      assertSingleVerdict(events, { failed: true });
+      assert.equal(guard.calls.length, 4, `because 命中立场检查：整句不送检，结论阶段 guard 只收到其余条目: ${badBecause}`);
+      assert.equal(guard.calls[3].items.some((item) => item.id === "verdict-sentence"), false);
+      const verdict = assertSingleVerdict(events, { failed: false });
+      const bareByLean = {
+        a: `按你说的情况，${AI_ROLES.judge}更倾向读博这条路。`,
+        b: `按你说的情况，${AI_ROLES.judge}更倾向去工作这条路。`,
+        unsure: "按你说的情况，现在还分不出该走哪条。"
+      };
+      assert.equal(verdict.sentence, bareByLean[lean], "退回只写倾向的短句");
+      assert.equal(JSON.stringify(events).includes(badBecause), false, "不合格的 because 不能上屏");
     }
 
     // 4) because 正常提到“倾向”（工单点名 3 个必放行原例）必须送到 guard 并放行，不能误杀
@@ -1180,11 +1194,13 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
       const events = [];
 
       await runDebate({ journey, doubt: "读博还是工作", llm, guard, onEvent: (e) => events.push(e) });
-      assert.equal(guard.calls.length, 3, "because 超过 70 字应在送检前直接判结论失败");
-      assertSingleVerdict(events, { failed: true });
+      assert.equal(guard.calls.length, 4, "because 超过 70 字：整句不送检，结论阶段 guard 只收到其余条目");
+      assert.equal(guard.calls[3].items.some((item) => item.id === "verdict-sentence"), false);
+      const verdict = assertSingleVerdict(events, { failed: false });
+      assert.equal(verdict.sentence, `按你说的情况，${AI_ROLES.judge}更倾向去工作这条路。`, "退回只写倾向的短句");
     }
 
-    // 6) because 缺失或空白 -> verdict failed
+    // 6) because 缺失或空白 -> 整句不送检，退回只写倾向的短句
     for (const missingBecause of [undefined, null, "", "   "]) {
       const handlers = makeHappyHandlers();
       handlers["c-verdict"] = async () => ({
@@ -1200,8 +1216,10 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
       const events = [];
 
       await runDebate({ journey, doubt: "读博还是工作", llm, guard, onEvent: (e) => events.push(e) });
-      assert.equal(guard.calls.length, 3);
-      assertSingleVerdict(events, { failed: true });
+      assert.equal(guard.calls.length, 4);
+      assert.equal(guard.calls[3].items.some((item) => item.id === "verdict-sentence"), false);
+      const verdict = assertSingleVerdict(events, { failed: false });
+      assert.equal(verdict.sentence, `按你说的情况，${AI_ROLES.judge}更倾向读博这条路。`);
     }
   });
 
@@ -1242,7 +1260,8 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
       ]);
     }
 
-    // 3) 两边模型都返回对象，但一边没有有效候选条 -> check-failed + done
+    // 3) 两边模型都返回对象，但一边没有有效候选条 -> 两边各重来一次，仍没有就 check-failed + done
+    //    （首轮一边没有候选时不送检；重来时 b 边有候选，送检一次）
     {
       const handlers = makeHappyHandlers();
       handlers["a-open"] = async () => ({ points: [] });
@@ -1251,22 +1270,7 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
       const events = [];
 
       await runDebate({ journey, doubt: "怕延毕", llm, guard, onEvent: (e) => events.push(e) });
-      assert.equal(llm.calls.length, 2);
-      assert.equal(guard.calls.length, 0);
-      assert.deepEqual(events, [
-        { type: "unavailable", reason: "check-failed" },
-        { type: "done" }
-      ]);
-    }
-
-    // 4) 两边模型都返回候选条，但 guard 丢掉了一边的全部开场 -> check-failed + done，不发另一边开场
-    {
-      const llm = createScriptedLlm(makeHappyHandlers());
-      const guard = createFakeGuard((item) => !item.id.startsWith("open-a-"));
-      const events = [];
-
-      await runDebate({ journey, doubt: "怕延毕", llm, guard, onEvent: (e) => events.push(e) });
-      assert.equal(llm.calls.length, 2);
+      assert.equal(llm.calls.length, 4);
       assert.equal(guard.calls.length, 1);
       assert.deepEqual(events, [
         { type: "unavailable", reason: "check-failed" },
@@ -1274,7 +1278,23 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
       ]);
     }
 
-    // 5) open 阶段 guard 抛错 -> check-failed + done，不发任何 turn
+    // 4) 两边模型都返回候选条，但 guard 丢掉了一边的全部开场 -> 只替这一边重来一次，仍被丢才 check-failed + done，不发另一边开场
+    {
+      const llm = createScriptedLlm(makeHappyHandlers());
+      const guard = createFakeGuard((item) => !item.id.startsWith("open-a-"));
+      const events = [];
+
+      await runDebate({ journey, doubt: "怕延毕", llm, guard, onEvent: (e) => events.push(e) });
+      assert.equal(llm.calls.length, 3);
+      assert.equal(llm.calls.filter((call) => call.stage === "a-open").length, 2, "只重来被挡的 a 边");
+      assert.equal(guard.calls.length, 2);
+      assert.deepEqual(events, [
+        { type: "unavailable", reason: "check-failed" },
+        { type: "done" }
+      ]);
+    }
+
+    // 5) open 阶段 guard 抛错 -> 两边各重来一次，仍抛错就 check-failed + done，不发任何 turn
     {
       const llm = createScriptedLlm(makeHappyHandlers());
       const events = [];
@@ -1286,7 +1306,7 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
         guard: async () => { throw new Error("guard crashed on open"); },
         onEvent: (e) => events.push(e)
       });
-      assert.equal(llm.calls.length, 2);
+      assert.equal(llm.calls.length, 4);
       assert.deepEqual(events, [
         { type: "unavailable", reason: "check-failed" },
         { type: "done" }
@@ -1611,9 +1631,11 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
       const events = [];
 
       await runDebate({ journey, doubt: "怕延毕", llm, guard, onEvent: (e) => events.push(e) });
-      assert.equal(guard.calls.length, 3, "结论句 refs 含非字符串时不应送入结论阶段 guard");
+      assert.equal(guard.calls.length, 4, "结论阶段 guard 照常调用，但结论句 refs 含非字符串时整句不送检");
+      assert.equal(guard.calls[3].items.some((item) => item.id === "verdict-sentence"), false);
       assert.equal(JSON.stringify(events).includes("BEFORE"), false);
-      assertSingleVerdict(events, { failed: true });
+      const verdict = assertSingleVerdict(events, { failed: false });
+      assert.equal(verdict.sentence, `按你说的情况，${AI_ROLES.judge}更倾向去工作这条路。`);
     }
 
     // 3) 一边开场唯一论点的 refs 含非字符串 -> 送检前丢光，发 unavailable(check-failed) + done 且不调 guard
@@ -1627,7 +1649,7 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
       const events = [];
 
       await runDebate({ journey, doubt: "怕延毕", llm, guard, onEvent: (e) => events.push(e) });
-      assert.equal(guard.calls.length, 0);
+      assert.equal(guard.calls.length, 1, "首轮 a 边没有可送检的候选；重来时只有 b 边的候选送检一次");
       assert.deepEqual(events, [
         { type: "unavailable", reason: "check-failed" },
         { type: "done" }
@@ -1707,19 +1729,19 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
   test("降级路径均恰好发出一条 verdict 并以 done 收尾：提问/回应缺口、单边提问、回应不足两条、结论缺项", async () => {
     const journey = makeFixtureJourney();
 
-    // 1) ask 阶段 guard 抛错 -> 跳过提问和回应，直接下结论
+    // 1) ask 阶段 guard 抛错（第一次和重来的那一次都抛）-> 跳过提问和回应，直接下结论
     {
       const llm = createScriptedLlm(makeHappyHandlers());
       let guardCount = 0;
       const baseGuard = createFakeGuard();
       const guard = async (items, ctx) => {
         guardCount++;
-        if (guardCount === 2) throw new Error("guard crashed on ask");
+        if (guardCount === 2 || guardCount === 3) throw new Error("guard crashed on ask");
         return baseGuard(items, ctx);
       };
       const events = [];
       await runDebate({ journey, doubt: "怕延毕", llm, guard, onEvent: (e) => events.push(e) });
-      assert.equal(llm.calls.length, 4);
+      assert.equal(llm.calls.length, 5);
       assert.equal(events.some((e) => e.type === "turn" && (e.phase === "ask" || e.phase === "reply")), false);
       assertSingleVerdict(events, { failed: false });
     }
@@ -1734,8 +1756,8 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
       const events = [];
 
       await runDebate({ journey, doubt: "读博还是工作", llm, guard, onEvent: (e) => events.push(e) });
-      assert.equal(llm.calls.length, 4);
-      assert.equal(guard.calls.length, 3);
+      assert.equal(llm.calls.length, 5, "提问全被丢时再要一次提问，仍全丢才跳过");
+      assert.equal(guard.calls.length, 4);
       assert.equal(events.some((e) => e.type === "turn" && (e.phase === "ask" || e.phase === "reply")), false);
       assertSingleVerdict(events, { failed: false });
     }
@@ -1751,7 +1773,7 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
       const events = [];
 
       await runDebate({ journey, doubt: "读博还是工作", llm, guard, onEvent: (e) => events.push(e) });
-      assert.equal(llm.calls.length, 4);
+      assert.equal(llm.calls.length, 5, "提问模型抛错时再要一次提问，仍抛错才跳过");
       assert.equal(guard.calls.length, 2);
       assert.equal(events.some((e) => e.type === "turn" && (e.phase === "ask" || e.phase === "reply")), false);
       assertSingleVerdict(events, { failed: false });
@@ -1819,14 +1841,14 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
       assertSingleVerdict(events, { failed: false });
     }
 
-    // 8) verdict 阶段 guard 抛错 -> 恰好发出一条 verdict(failed) + done
+    // 8) verdict 阶段 guard 抛错（第一轮和重来的那一轮都抛）-> 恰好发出一条 verdict(failed) + done
     {
       const llm = createScriptedLlm(makeHappyHandlers());
       let guardCount = 0;
       const baseGuard = createFakeGuard();
       const guard = async (items, ctx) => {
         guardCount++;
-        if (guardCount === 4) throw new Error("guard crashed on verdict");
+        if (guardCount >= 4) throw new Error("guard crashed on verdict");
         return baseGuard(items, ctx);
       };
       const events = [];
@@ -1834,8 +1856,8 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
       assertSingleVerdict(events, { failed: true });
     }
 
-    // 9) verdict 的 sentence / flipIf / checkFirst 任一没过，或理由全部没过 -> 恰好发出一条 verdict(failed) + done
-    for (const dropKind of ["verdict-sentence", "verdict-flipIf", "verdict-checkFirst", "all-reasons"]) {
+    // 9) verdict 的 flipIf / checkFirst 没过，或理由全部没过 -> 重来一次仍不行，恰好发出一条 verdict(failed) + done
+    for (const dropKind of ["verdict-flipIf", "verdict-checkFirst", "all-reasons"]) {
       const llm = createScriptedLlm(makeHappyHandlers());
       const guard = createFakeGuard((item) => {
         if (dropKind === "all-reasons") return !item.id.startsWith("verdict-reason-");
@@ -1844,6 +1866,19 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
       const events = [];
       await runDebate({ journey, doubt: "怕延毕", llm, guard, onEvent: (e) => events.push(e) });
       assertSingleVerdict(events, { failed: true });
+    }
+
+    // 9b) 结论整句没过核对 -> 不算失败，退回只写倾向的短句，依据取留下的理由所引的卡；不重来
+    {
+      const llm = createScriptedLlm(makeHappyHandlers());
+      const guard = createFakeGuard((item) => item.id !== "verdict-sentence");
+      const events = [];
+      await runDebate({ journey, doubt: "怕延毕", llm, guard, onEvent: (e) => events.push(e) });
+      const verdict = assertSingleVerdict(events, { failed: false });
+      assert.equal(verdict.sentence, `按你说的情况，${AI_ROLES.judge}更倾向去工作这条路。`);
+      assert.deepEqual(verdict.refs, ["card-b1", "card-b2-switch"]);
+      assert.equal(verdict.lean, "b");
+      assert.equal(llm.calls.filter((call) => call.stage === "c-verdict").length, 1, "整句没过不重来，只退回短句");
     }
   });
 
@@ -2531,8 +2566,14 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
       const events = [];
 
       await runDebate({ journey: targetJourney, doubt: "读博还是工作", llm, guard, onEvent: (e) => events.push(e) });
-      assert.equal(guard.calls.length, 3, "because 清理后达到 71 字应在送检前直接判结论失败");
-      assertSingleVerdict(events, { failed: true });
+      assert.equal(guard.calls.length, 4, "because 清理后达到 71 字：整句不送检，结论阶段 guard 只收到其余条目");
+      assert.equal(guard.calls[3].items.some((item) => item.id === "verdict-sentence"), false);
+      const verdict = assertSingleVerdict(events, { failed: false });
+      assert.equal(
+        verdict.sentence,
+        `按你说的情况，${AI_ROLES.judge}更倾向${targetJourney.paths.a.name}这条路。`,
+        "退回只写倾向的短句"
+      );
     }
   });
 
@@ -2709,8 +2750,11 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
       const events = [];
 
       await runDebate({ journey, doubt: "读博还是工作", llm, guard, onEvent: (e) => events.push(e) });
-      assert.equal(guard.calls.length, 3, `少于 6 字引号或引号外立场表态应在送检前拦截: ${because}`);
-      assertSingleVerdict(events, { failed: true });
+      assert.equal(guard.calls.length, 4, `少于 6 字引号或引号外立场表态：整句不送检，结论阶段 guard 只收到其余条目: ${because}`);
+      assert.equal(guard.calls[3].items.some((item) => item.id === "verdict-sentence"), false);
+      const verdict = assertSingleVerdict(events, { failed: false });
+      assert.equal(verdict.sentence, `按你说的情况，${AI_ROLES.judge}更倾向读博这条路。`, "退回只写倾向的短句");
+      assert.equal(JSON.stringify(events).includes(because), false, "不合格的 because 不能上屏");
     }
   });
 
@@ -3241,8 +3285,16 @@ describe("BE-2b：看山当裁判、看得到全部、角色名、ctx.labels 与
       const events = [];
 
       await runDebate({ journey, doubt: "读博还是工作", llm, guard, onEvent: (e) => events.push(e) });
-      assert.equal(guard.calls.length, 3, `because 含看山表态应在送检前拦下: ${badBecause}`);
-      assertSingleVerdict(events, { failed: true });
+      assert.equal(guard.calls.length, 4, `because 含看山表态：整句不送检，结论阶段 guard 只收到其余条目: ${badBecause}`);
+      assert.equal(guard.calls[3].items.some((item) => item.id === "verdict-sentence"), false);
+      const verdict = assertSingleVerdict(events, { failed: false });
+      const bareByLean = {
+        a: `按你说的情况，${AI_ROLES.judge}更倾向读博这条路。`,
+        b: `按你说的情况，${AI_ROLES.judge}更倾向去工作这条路。`,
+        unsure: "按你说的情况，现在还分不出该走哪条。"
+      };
+      assert.equal(verdict.sentence, bareByLean[lean], "退回只写倾向的短句");
+      assert.equal(JSON.stringify(events).includes(badBecause), false, "不合格的 because 不能上屏");
     }
 
     // 2) 名词用法（后跟「和」）及 6 字以上引号原话中的看山倾向不误杀，且最终前缀是「看山更倾向…」
@@ -3545,18 +3597,17 @@ describe("BE-2b：看山当裁判、看得到全部、角色名、ctx.labels 与
       };
       const llm = createScriptedLlm(handlers);
       const baseGuard = createFakeGuard();
-      let round = 0;
+      const problemsByOpenId = {
+        "open-a-0": ["第一人称"],
+        "open-a-1": ["出现第一人称（说明）"],
+        "open-b-0": ["unsupported", "out-of-scope"]
+      };
       const guard = async (items, ctx) => {
-        round++;
-        // 开场：open-a-0 报子串“第一人称”，open-a-1 报带后缀“出现第一人称（说明）”，open-b-0 报 unsupported -> 全部不重写
-        if (round === 1) {
+        // 开场（含被挡后重来的那一轮）：open-a-0 报子串“第一人称”，open-a-1 报带后缀“出现第一人称（说明）”，open-b-0 报 unsupported -> 全部不重写
+        if (items.some((i) => Object.hasOwn(problemsByOpenId, i.id))) {
           return {
             kept: [],
-            dropped: [
-              { item: items.find((i) => i.id === "open-a-0"), problems: ["第一人称"] },
-              { item: items.find((i) => i.id === "open-a-1"), problems: ["出现第一人称（说明）"] },
-              { item: items.find((i) => i.id === "open-b-0"), problems: ["unsupported", "out-of-scope"] }
-            ]
+            dropped: items.map((item) => ({ item, problems: problemsByOpenId[item.id] ?? ["unsupported"] }))
           };
         }
         return baseGuard(items, ctx);
@@ -3621,20 +3672,20 @@ describe("BE-2b：看山当裁判、看得到全部、角色名、ctx.labels 与
       const guard = async (items, ctx) => {
         if (items.some((i) => i.id === "verdict-sentence")) {
           verdictGuardCalls.push(structuredClone(items));
-          if (verdictGuardCalls.length === 1) {
-            return {
-              kept: items.filter((i) => i.id !== "verdict-sentence"),
-              dropped: [{ item: items.find((i) => i.id === "verdict-sentence"), problems: [SELF_VOICE_PROBLEMS.firstPerson] }]
-            };
-          }
+          // 结论句每次都先被挡（结论没过会重来一次，两轮都一样）
+          return {
+            kept: items.filter((i) => i.id !== "verdict-sentence"),
+            dropped: [{ item: items.find((i) => i.id === "verdict-sentence"), problems: [SELF_VOICE_PROBLEMS.firstPerson] }]
+          };
         }
         return baseGuard(items, ctx);
       };
       const events = [];
       await runDebate({ journey, doubt: "怕延毕", llm, guard, onEvent: (e) => events.push(e) });
 
-      assert.equal(verdictGuardCalls.length, 1, `重写后的非法 because 不应进入二次核对: ${badRewrittenBecause}`);
-      assertSingleVerdict(events, { failed: true });
+      assert.equal(verdictGuardCalls.length, 1, `结论句只送检一次；重写后的非法 because 不应进入二次核对: ${badRewrittenBecause}`);
+      const verdict = assertSingleVerdict(events, { failed: false });
+      assert.equal(verdict.sentence, `按你说的情况，${AI_ROLES.judge}更倾向去工作这条路。`, "重写不合格就退回只写倾向的短句");
     }
   });
 
@@ -3860,6 +3911,106 @@ describe("BE-2b：看山当裁判、看得到全部、角色名、ctx.labels 与
         mockSet.mock.restore();
         mockClear.mock.restore();
       }
+    }
+  });
+});
+
+describe("BE-6：被核对挡掉后重来一次，提示词多要候选并要求只写卡片明说的事", () => {
+  test("某一边开场被核对全挡掉时，只替这一边重来一次；重来通过就照常往下走", async () => {
+    const journey = makeFixtureJourney();
+    const llm = createScriptedLlm(makeHappyHandlers());
+    const baseGuard = createFakeGuard();
+    let openARounds = 0;
+    const guard = async (items, ctx) => {
+      if (items.some((item) => item.id.startsWith("open-a-"))) {
+        openARounds++;
+        if (openARounds === 1) {
+          // 第一轮：甲边的开场全部被挡，乙边照常通过
+          const res = await baseGuard(items, ctx);
+          const mine = (item) => item.id.startsWith("open-a-");
+          return {
+            kept: res.kept.filter((item) => !mine(item)),
+            dropped: [...res.dropped, ...res.kept.filter(mine).map((item) => ({ item, problems: ["unsupported"] }))]
+          };
+        }
+      }
+      return baseGuard(items, ctx);
+    };
+    const events = [];
+
+    await runDebate({ journey, doubt: "怕延毕", llm, guard, onEvent: (e) => events.push(e) });
+
+    assert.equal(llm.calls.filter((call) => call.stage === "a-open").length, 2, "被挡的甲边重来一次");
+    assert.equal(llm.calls.filter((call) => call.stage === "b-open").length, 1, "没被挡的乙边不重来");
+    assert.deepEqual(events.slice(0, 2).map((e) => [e.type, e.speaker, e.phase]), [
+      ["turn", "a", "open"],
+      ["turn", "b", "open"]
+    ]);
+    assertSingleVerdict(events, { failed: false });
+    // 提示词：多要候选（系统只取通过的前 2 个），并要求只写所引卡片明说的事
+    const openInstructions = llm.calls.find((call) => call.stage === "a-open").instructions;
+    assert.match(openInstructions, /给出 3 个论点/u);
+    assert.match(openInstructions, /只写 refs 所引那几张卡里明说的事/u);
+  });
+
+  test("追问被核对全挡掉时重来一次；重来通过就放出追问和回应", async () => {
+    const journey = makeFixtureJourney();
+    const llm = createScriptedLlm(makeHappyHandlers());
+    const baseGuard = createFakeGuard();
+    let askRounds = 0;
+    const guard = async (items, ctx) => {
+      if (items.some((item) => item.id.startsWith("ask-"))) {
+        askRounds++;
+        if (askRounds === 1) {
+          return { kept: [], dropped: items.map((item) => ({ item, problems: ["unsupported"] })) };
+        }
+      }
+      return baseGuard(items, ctx);
+    };
+    const events = [];
+
+    await runDebate({ journey, doubt: "怕延毕", llm, guard, onEvent: (e) => events.push(e) });
+
+    assert.equal(llm.calls.filter((call) => call.stage === "c-ask").length, 2);
+    assert.equal(events.some((e) => e.type === "turn" && e.speaker === "c" && e.phase === "ask"), true);
+    assert.equal(events.some((e) => e.type === "turn" && e.phase === "reply"), true);
+    assertSingleVerdict(events, { failed: false });
+  });
+
+  test("结论没出来（如“什么情况下反过来”被挡）时重来一次；重来通过就给出结论，两次都不行才是没出结论", async () => {
+    const journey = makeFixtureJourney();
+    const flipIfDropped = (items) => ({
+      kept: items.filter((item) => item.id !== "verdict-flipIf"),
+      dropped: [{ item: items.find((item) => item.id === "verdict-flipIf"), problems: ["unsupported"] }]
+    });
+
+    // 第一轮“什么情况下反过来”被挡，第二轮通过
+    {
+      const llm = createScriptedLlm(makeHappyHandlers());
+      const baseGuard = createFakeGuard();
+      let verdictRounds = 0;
+      const guard = async (items, ctx) => {
+        if (items.some((item) => item.id === "verdict-flipIf") && ++verdictRounds === 1) return flipIfDropped(items);
+        return baseGuard(items, ctx);
+      };
+      const events = [];
+      await runDebate({ journey, doubt: "怕延毕", llm, guard, onEvent: (e) => events.push(e) });
+      assert.equal(llm.calls.filter((call) => call.stage === "c-verdict").length, 2);
+      assertSingleVerdict(events, { failed: false });
+    }
+
+    // 两轮都被挡：只重来一次，不会无限重试
+    {
+      const llm = createScriptedLlm(makeHappyHandlers());
+      const baseGuard = createFakeGuard();
+      const guard = async (items, ctx) => {
+        if (items.some((item) => item.id === "verdict-flipIf")) return flipIfDropped(items);
+        return baseGuard(items, ctx);
+      };
+      const events = [];
+      await runDebate({ journey, doubt: "怕延毕", llm, guard, onEvent: (e) => events.push(e) });
+      assert.equal(llm.calls.filter((call) => call.stage === "c-verdict").length, 2);
+      assertSingleVerdict(events, { failed: true });
     }
   });
 });
