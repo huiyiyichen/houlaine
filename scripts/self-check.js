@@ -295,7 +295,9 @@ async function checkPreparedCards(prepared, rawSnapshots) {
     const placed = new Map();
     for (const pin of result.tree.pins) {
       totalPins++;
-      if (!pin.cardIds.length || pin.parent.type !== "trunk" || pin.labelByAI || pin.origin !== "preset") {
+      // 路牌名可以是看山起的（8 字以内）或现成阶段名；支路路牌挂在某张卡的“后来”下面
+      if (!pin.cardIds.length || !["trunk", "later"].includes(pin.parent.type) || pin.origin !== "preset" ||
+          (pin.labelByAI && [...pin.label].length > 8)) {
         sec.failures.push(`路口 ${preset.id} 图钉 ${pin.id} 未按预置规则分组`);
       }
       for (const id of pin.cardIds) {
@@ -344,7 +346,7 @@ async function checkPreparedCards(prepared, rawSnapshots) {
         sec.failures.push(`路口 ${preset.id} 卡片 ${card.id} 正文未按原话句界切片`);
       }
       const pin = placed.get(card.id);
-      if (pin?.path !== card.path || pin?.label !== (stageNames[card.stage] ?? undatedStageName)) {
+      if (pin?.path !== card.path || (!pin.labelByAI && pin.label !== (stageNames[card.stage] ?? undatedStageName))) {
         sec.failures.push(`路口 ${preset.id} 卡片 ${card.id} 的图钉缺失或路线、阶段不匹配`);
       }
       if (!sentenceAligned(excerpt, card.event?.quote) ||

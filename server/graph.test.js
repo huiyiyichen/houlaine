@@ -602,7 +602,7 @@ test("loadPrepared 从三个真实快照补齐拓扑和物理上下文，保留�
   }
 });
 
-test("三个旧快照按各路阶段落钉，每张卡有原话事件，后来留空，裁员卡无结局", async () => {
+test("三个预置快照：每张卡有原话事件，后来和关注点有原话依据，路牌分组合法，裁员卡无结局", async () => {
   const { prepared } = await loadPrepared();
   for (const preset of presets) {
     const snapshot = JSON.parse(await readFile(new URL(`../cache/crossroads/${preset.id}.json`, import.meta.url), "utf8"));
@@ -612,22 +612,27 @@ test("三个旧快照按各路阶段落钉，每张卡有原话事件，后来�
     assert.equal(snapshot.assessments.length, journey.cards.length, preset.id);
     assert.ok(snapshot.assessments.every((assessment) => !Object.hasOwn(assessment, "outcome")));
     assert.deepEqual(journey.concerns, preset.conditions.map(({ mappedTag }) => ({ key: mappedTag, label: mappedTag })));
-    const expectedGroups = new Map();
+    const assessments = new Map(snapshot.assessments.map((assessment) => [assessment.key.replace(":", "-"), assessment]));
     for (const card of journey.cards) {
-      const key = `${card.path}:${stageNames[card.stage]}`;
-      if (!expectedGroups.has(key)) expectedGroups.set(key, []);
-      expectedGroups.get(key).push(card.id);
-      assert.ok(card.event.quote.includes(card.text));
+      const assessment = assessments.get(card.id);
+      if (assessment.event === undefined) assert.ok(card.event.quote.includes(card.text));
       assert.ok(sentenceAligned(excerpts.get(card.id), card.event.quote));
       assert.ok(referenceSentenceAligned(excerpts.get(card.id), card.event.quote), `${preset.id}/${card.id} 事件句界`);
-      assert.equal(card.later, null);
-      assert.deepEqual(card.concerns, [], `${preset.id}/${card.id} 旧缓存没有模型关注点`);
+      if (assessment.later == null) assert.equal(card.later, null);
+      else assert.ok(sentenceAligned(excerpts.get(card.id), card.later.quote), `${preset.id}/${card.id} 后来句界`);
+      if (!Array.isArray(assessment.concerns)) assert.deepEqual(card.concerns, [], `${preset.id}/${card.id} 没有模型关注点的旧缓存`);
     }
-    assert.deepEqual(journey.tree.pins.map(({ path, label, cardIds }) => [`${path}:${label}`, cardIds]), [...expectedGroups]);
+    // 路牌：每张卡恰好在一个同路的路牌里；阶段名路牌的名字和卡片阶段一致
+    const placedIn = new Map(journey.tree.pins.flatMap((pin) => pin.cardIds.map((id) => [id, pin])));
+    assert.equal(placedIn.size, journey.cards.length, preset.id);
+    for (const card of journey.cards) {
+      const pin = placedIn.get(card.id);
+      assert.equal(pin.path, card.path);
+      if (!pin.labelByAI) assert.equal(pin.label, stageNames[card.stage]);
+    }
     for (const pin of journey.tree.pins) {
-      assert.equal(pin.labelByAI, false);
       assert.equal(pin.origin, "preset");
-      assert.deepEqual(pin.parent, { type: "trunk" });
+      assert.ok(["trunk", "later"].includes(pin.parent.type));
     }
     assert.deepEqual(journey.tree.switches, journey.cards.filter(({ transition }) => transition).map(({ id }) => ({ cardId: id })));
     const cachedOutcomes = snapshot.graph.edges.filter(({ layer }) => layer === "card_to_outcome");
@@ -650,7 +655,7 @@ test("三个旧快照按各路阶段落钉，每张卡有原话事件，后来�
   const codinglife = city.find(({ id }) => id === "answer-174052772");
   const quote = "我2013年6月上大学，2017年年初，大四下学期来上海。现在是2018年十月份了，在上海也呆了近两年了。";
   assert.equal(codinglife.text, quote);
-  assert.deepEqual(codinglife.event, { quote });
+  assert.ok(codinglife.event?.quote);
   assert.deepEqual(codinglife.span, { start: 696, end: 749 });
   assert.equal(codinglife.contextBefore, "");
   assert.equal(codinglife.contextAfter,
