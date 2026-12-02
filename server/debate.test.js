@@ -431,7 +431,7 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
     assert.equal(llm.openPeak, 2, "a、b 开场应并行生成");
     assert.equal(llm.replyPeak, 2, "a、b 回应应并行生成");
 
-    const expectedUserText = "研二材料，家里希望尽快有收入\n研二材料专业，怕读博延毕又急着补贴家里";
+    const expectedUserText = "研二材料，家里希望尽快有收入\n研二材料专业，怕读博延毕又急着补贴家里\n在意的事：导师、钱";
     const allIds = [];
     for (const call of guard.calls) {
       assert.equal(call.ctx.cards, journey.cards);
@@ -551,8 +551,15 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
     assert.match(verdictCall.instructions, /because/);
     assert.match(verdictCall.instructions, /55\s*字/); // 提示词里要求写短一些（系统上限仍是 70 字，留余量）
     assert.match(verdictCall.instructions, /because\s*里不要出现“倾向”“偏向”这两个词/);
-    assert.match(verdictCall.instructions, /unsure/);
+    // 12/2 用户要明确建议：必须选一条，不许和稀泥，不再让模型选“分不出”
+    assert.match(verdictCall.instructions, /必须选出一条路/);
+    assert.match(verdictCall.instructions, /和稀泥/);
+    assert.match(verdictCall.instructions, /lean 只能是 "a" 或 "b"/);
+    assert.equal(verdictCall.instructions.includes("a或b或unsure"), false, "示例 JSON 不能再把 unsure 当选项");
     assert.match(verdictCall.instructions, /决定权/);
+    // 12/2 放松：事实照卡片、判断自己下，不再要求“只写卡片明说的事”
+    assert.match(verdictCall.instructions, /判断/);
+    assert.equal(verdictCall.instructions.includes("只写 refs 所引那几张卡里明说的事"), false);
     assert.equal(verdictCall.instructions.includes("sentence"), false, "结论提示词不应残留旧的 sentence 模型字段");
   });
 
@@ -2801,7 +2808,8 @@ describe("server/debate.js - 返工第 6 轮：换路总结隔离、长路名结
 
     const expectedUserText =
       "目前在材料组，我的邮箱是 [已隐藏邮箱]，手机[已隐藏号码]家里催收入\n" +
-      "研二怕延毕，可以联系我 [已隐藏邮箱] 或 [已隐藏号码] 聊聊";
+      "研二怕延毕，可以联系我 [已隐藏邮箱] 或 [已隐藏号码] 聊聊\n" +
+      "在意的事：导师、[已隐藏邮箱]";
     for (const call of guard.calls) {
       for (const token of rawPiiTokens) {
         assert.equal(call.ctx.userText.includes(token), false, `guard userText 不应暴露原始隐私信息: ${token}`);
@@ -3915,7 +3923,7 @@ describe("BE-2b：看山当裁判、看得到全部、角色名、ctx.labels 与
   });
 });
 
-describe("BE-6：被核对挡掉后重来一次，提示词多要候选并要求只写卡片明说的事", () => {
+describe("BE-6：被核对挡掉后重来一次，提示词多要候选（12/2 起事实照卡片、判断自己下）", () => {
   test("某一边开场被核对全挡掉时，只替这一边重来一次；重来通过就照常往下走", async () => {
     const journey = makeFixtureJourney();
     const llm = createScriptedLlm(makeHappyHandlers());
@@ -3947,10 +3955,12 @@ describe("BE-6：被核对挡掉后重来一次，提示词多要候选并要求
       ["turn", "b", "open"]
     ]);
     assertSingleVerdict(events, { failed: false });
-    // 提示词：多要候选（系统只取通过的前 2 个），并要求只写所引卡片明说的事
+    // 提示词：多要候选（系统只取通过的前 2 个）
     const openInstructions = llm.calls.find((call) => call.stage === "a-open").instructions;
     assert.match(openInstructions, /给出 3 个论点/u);
-    assert.match(openInstructions, /只写 refs 所引那几张卡里明说的事/u);
+    // 12/2 放松后：事实照卡片写，判断自己下
+    assert.match(openInstructions, /要和他那张卡里写的一致/u);
+    assert.match(openInstructions, /要敢下判断/u);
   });
 
   test("追问被核对全挡掉时重来一次；重来通过就放出追问和回应", async () => {
@@ -4012,5 +4022,71 @@ describe("BE-6：被核对挡掉后重来一次，提示词多要候选并要求
       assert.equal(llm.calls.filter((call) => call.stage === "c-verdict").length, 2);
       assertSingleVerdict(events, { failed: true });
     }
+  });
+});
+
+describe("12/2 用户要明确建议：裁决不能和稀泥", () => {
+  const unsureVerdict = () => ({
+    lean: "unsure",
+    because: "两条路各有利弊，要看导师经费再定",
+    refs: ["card-a2", "card-b1"],
+    reasons: [{ text: "周宁的经历说明经费会决定能否按期毕业。", refs: ["card-a2"] }],
+    flipIf: "如果经费稳定就选读博。",
+    checkFirst: "先打听课题组经费。"
+  });
+
+  test("第一次还说“分不出”不收，带着提示重新要一次；第二次选了一条就用这一条", async () => {
+    const journey = makeFixtureJourney();
+    const handlers = makeHappyHandlers();
+    const happyVerdict = handlers["c-verdict"];
+    let rounds = 0;
+    handlers["c-verdict"] = async (record) => (++rounds === 1 ? unsureVerdict() : happyVerdict(record));
+    const llm = createScriptedLlm(handlers);
+    const guard = createFakeGuard();
+    const events = [];
+
+    await runDebate({ journey, doubt: "怕延毕", llm, guard, onEvent: (e) => events.push(e) });
+
+    const verdictCalls = llm.calls.filter((call) => call.stage === "c-verdict");
+    assert.equal(verdictCalls.length, 2);
+    assert.equal(Object.hasOwn(verdictCalls[0].input, "retryNote"), false, "第一次不带提示");
+    assert.match(verdictCalls[1].input.retryNote, /lean 必须是 a 或 b/);
+    assert.equal(guard.calls.length, 4, "第一次的“分不出”不送去核对");
+    const verdict = assertSingleVerdict(events, { failed: false });
+    assert.equal(verdict.lean, "b");
+    assert.equal(JSON.stringify(events).includes("分不出"), false, "“分不出”不能上屏");
+  });
+
+  test("两次都说“分不出”才照说（极少见），不会无限重试", async () => {
+    const journey = makeFixtureJourney();
+    const handlers = makeHappyHandlers();
+    handlers["c-verdict"] = async () => unsureVerdict();
+    const llm = createScriptedLlm(handlers);
+    const events = [];
+
+    await runDebate({ journey, doubt: "怕延毕", llm, guard: createFakeGuard(), onEvent: (e) => events.push(e) });
+
+    assert.equal(llm.calls.filter((call) => call.stage === "c-verdict").length, 2);
+    const verdict = assertSingleVerdict(events, { failed: false });
+    assert.equal(verdict.lean, "unsure");
+  });
+
+  test("开着的“在意什么”和处境一起交给核对，结论里说“你在意导师”才查得到依据", async () => {
+    const journey = makeFixtureJourney();
+    const llm = createScriptedLlm(makeHappyHandlers());
+    const guard = createFakeGuard();
+
+    await runDebate({
+      journey,
+      doubt: "怕延毕",
+      profile: { situation: "研二材料", concernsOn: ["advisor"] },
+      llm,
+      guard,
+      onEvent() {}
+    });
+
+    for (const call of guard.calls) assert.match(call.ctx.userText, /在意的事：导师/);
+    await runDebate({ journey, doubt: "怕延毕", llm: createScriptedLlm(makeHappyHandlers()), guard, onEvent() {} });
+    assert.equal(guard.calls.at(-1).ctx.userText.includes("在意的事"), false, "没开任何在意时不加这一行");
   });
 });

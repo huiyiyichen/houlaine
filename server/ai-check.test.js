@@ -849,7 +849,10 @@ test("复核只收每条自己的卡和 userText，直接断言提示词包含�
   assert.match(instructions, /结论句先说倾向一条路[^\n]*理由里又倾向另一条/u);
   assert.match(instructions, /判断、倾向、建议本身不要求材料证明/u);
   assert.match(instructions, /假设条件/u);
-  assert.match(instructions, /拿不准[^\n]*unsupported/u);
+  assert.match(instructions, /具体事实或数字[^\n]*找不到的，判 unsupported/u);
+  // 12/2 放松：概括、比较、取舍只要不和材料矛盾就算支撑，不再“拿不准一律 unsupported”
+  assert.match(instructions, /概括、比较和取舍[^\n]*判 supported/u);
+  assert.doesNotMatch(instructions, /拿不准都判 unsupported/u);
   assert.match(instructions, /不能冒充过来人讲亲身经历，即使叙述中省略了“我”也要检查，冒充亲历判 unsupported/u);
   for (const roleName of AI_ROLE_NAMES) {
     assert.ok(instructions.includes(roleName), `复核提示词应包含角色名：${roleName}`);

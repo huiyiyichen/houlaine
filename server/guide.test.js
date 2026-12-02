@@ -1612,6 +1612,12 @@ describe("BE-2b：看山带路角色名、说话规矩、ctx.labels 与自称违
       assert.match(instructions, /一起看看/u);
       assert.match(instructions, /第三人称/u);
       assert.match(instructions, /绝不能装成过来人/u);
+      // 12/2：文字直接显示给提问者看，称「你」；事实照卡片、判断自己下（rewrite 不带这条）
+      assert.match(instructions, /提到提问者一律称「你」/u);
+      if (mode !== "rewrite") {
+        assert.match(instructions, /要敢下判断/u);
+        assert.equal(instructions.includes("只写这些卡里明说的事"), false);
+      }
     }
   });
 
