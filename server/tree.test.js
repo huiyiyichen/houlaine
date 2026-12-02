@@ -65,4 +65,21 @@ test("树构建和增量扩展拒绝破坏归属、句后连接和图钉的输�
   }
   const noLater = buildTree({ cards: [c] });
   assert.throws(() => attachExpansion(noLater, later(c), [c]), /扩展目标无效/);
+  assert.throws(() => buildTree({ cards: [a], groups: [group([a.id], { label: "自定义超长名字啊啊", labelByAI: false })] }), /图钉名/);
+});
+
+test("阶段名兜底图钉可追加不同阶段新卡，连续 later 扩展图钉编号不撞", () => {
+  const base = buildTree({ cards: [a, c], origin: "preset" });
+  const undated = { id: "answer-u", path: "a", stage: 4, later: { quote: "后来去了企业研发。" } };
+  const afterPin = attachExpansion(base, { type: "pin", pinId: "pin-a-1" }, [a, c, undated]);
+  assert.deepEqual(afterPin.pins[0].cardIds, [a.id, undated.id]);
+  assert.equal(afterPin.pins[0].labelByAI, false);
+
+  const child1 = { id: "answer-d1", path: "a", stage: 2, later: null };
+  const child2 = { id: "answer-d2", path: "a", stage: 3, later: null };
+  const afterLater1 = attachExpansion(afterPin, later(a), [a, c, undated, child1], [group([child1.id], { label: "换课题" })]);
+  const afterLater2 = attachExpansion(afterLater1, later(undated), [a, c, undated, child1, child2], [group([child2.id], { label: "进企业" })]);
+  const aPinIds = afterLater2.pins.filter((pin) => pin.path === "a").map((pin) => pin.id);
+  assert.deepEqual(aPinIds, ["pin-a-1", "pin-a-2", "pin-a-3"]);
+  assert.equal(new Set(aPinIds).size, aPinIds.length);
 });

@@ -5,11 +5,14 @@ import { extname } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { loadEnvFile } from "node:process";
+import { guardAi } from "./ai-check.js";
 import { AppError, publicError } from "./errors.js";
 import { createAuth, parseCookies } from "./auth.js";
+import { runDebate } from "./debate.js";
+import { runGuide } from "./guide.js";
 import { presets } from "./presets.js";
 import { loadPrepared } from "./prepared.js";
-import { buildJourney, expandBranch, hasExplicitBinaryChoice, understand, validateSituation } from "./journey.js";
+import { buildJourney, expandBranch, hasExplicitBinaryChoice, resolveExpansionTarget, understand, validateSituation } from "./journey.js";
 import { askKanshan, sanitizeChatProfile, sanitizeHistory, sanitizeJourneyContext, validateChatQuestion } from "./chat.js";
 import { interview, draft, nextQuestion, suggestQuestions } from "./later.js";
 import { screenRisk } from "./risk.js";
@@ -41,9 +44,12 @@ const MAX_LATER_QUESTIONS_CACHE = 100;
 const LATER_QUESTIONS_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const HOT_CROSSROAD_TTL_MS = 6 * 60 * 60 * 1000;
 const MAX_HOT_REFRESHES_PER_DAY = 4;
-const MAX_EXPANDS_PER_JOURNEY = 3;
 const MAX_PRESET_EXPANSIONS = 500;
 const JOURNEY_TTL_MS = 60 * 60 * 1000;
+const DEBATE_TIMEOUT_MS = 180000;
+const GUIDE_TIMEOUT_MS = 60000;
+const AI_SSE_HEARTBEAT_MS = 15000;
+const CONTROL_CHARS_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/gu;
 
 function hotCrossroadText(value, maxChars) {
   const text = plainExcerpt(value);
@@ -185,7 +191,12 @@ export async function createApp({
   laterLlmLimit = 30,
   chatLimit = 40,
   chatZhidaLimit = 15,
-  expandLimit = 20
+  expandLimit = 20,
+  debateLimit = 10,
+  guideLimit = 40,
+  debateTimeoutMs = DEBATE_TIMEOUT_MS,
+  guideTimeoutMs = GUIDE_TIMEOUT_MS,
+  aiSseHeartbeatMs = AI_SSE_HEARTBEAT_MS
 } = {}) {
   const { prepared, opening } = snapshots ?? await loadPrepared();
   const outlines = new Map();
@@ -243,7 +254,7 @@ export async function createApp({
     const currentDay = day();
     let entry = limits.get(owner);
     if (!entry || entry.day !== currentDay) {
-      entry = { day: currentDay, understand: 0, journeys: 0, laterLlm: 0, chat: 0, chatZhida: 0, expand: 0 };
+      entry = { day: currentDay, understand: 0, journeys: 0, laterLlm: 0, chat: 0, chatZhida: 0, expand: 0, debate: 0, guide: 0 };
       setBounded(limits, owner, entry, MAX_LIMITS);
     }
     return entry;
@@ -253,6 +264,7 @@ export async function createApp({
     const entry = getLimitEntry(owner);
     if (entry[field] >= max) throw new AppError("VISITOR_LIMIT", message, 429);
     entry[field]++;
+    return entry[field];
   }
 
   function isPersonalZhidaCapped(owner) {
@@ -412,39 +424,246 @@ export async function createApp({
     const preset = prepared.get(id);
     const key = `${owner}:${id}`;
     let entry = preset ? presetExpansions.get(key) : readyJob(owner, id);
-    if ((entry?.expands ?? 0) >= MAX_EXPANDS_PER_JOURNEY) {
-      throw new AppError("EXPAND_LIMIT", "这个路口的深挖次数已用完。", 429);
+    const currentForValidation = entry?.result ?? preset;
+    resolveExpansionTarget(currentForValidation, input);
+    if (!llm || llm.ready === false) {
+      throw new AppError("MODEL_SETUP", "实时问路正在等待模型配置，可以先看看准备好的路口。", 503);
     }
-    if (typeof input.targetId !== "string" || !input.targetId.trim() ||
-      !["factor", "stage", "path"].includes(input.targetType)) {
-      throw new AppError("INVALID_INPUT", "请选择要深挖的变数、阶段或路线。", 400);
+    if (zhihu?.ready === false) {
+      throw new AppError("ZHIHU_AUTH", "实时问路正在等待知乎数据连接。", 503);
+    }
+    if (zhihu?.quotaExhausted) {
+      throw quotaExhaustedError();
     }
     if (!entry && presetExpansions.size >= MAX_PRESET_EXPANSIONS) {
       throw new AppError("BUSY", "正在深挖的路口太多，请稍后再试。", 503);
     }
-    count(owner, "expand", expandLimit, "今天的深挖次数已用完。");
+    const used = count(owner, "expand", expandLimit, "今天的深挖次数已用完。");
+    const remainingToday = Math.max(0, expandLimit - used);
     if (!entry) {
       entry = { expires: Date.now() + JOURNEY_TTL_MS };
       presetExpansions.set(key, entry);
     }
-    entry.expands = (entry.expands ?? 0) + 1;
 
     // Reserve a slot before awaiting, then merge each result into the latest journey.
     const task = Promise.resolve(entry.expandQueue).then(async () => {
       const currentJourney = entry.result ?? structuredClone(preset);
-      const { addedCards, cards, graph, map, gaps } = await expandBranch(currentJourney, input, {
+      const result = await expandBranch(currentJourney, input, {
         zhihu, llm, signal: AbortSignal.timeout(45000)
       });
-      entry.result = { ...currentJourney, cards, graph, map, gaps };
+      entry.result = result.journey;
       if (preset) entry.expires = Date.now() + JOURNEY_TTL_MS;
-      return { addedCards, graph, map, gaps, remainingExpands: MAX_EXPANDS_PER_JOURNEY - entry.expands };
+      return {
+        status: result.status,
+        addedCards: result.addedCards,
+        tree: result.tree,
+        remainingToday
+      };
     });
-    const queue = task.catch(() => { entry.expands--; });
+    const queue = task.catch(() => {});
     entry.expandQueue = queue;
     try {
       return await task;
     } finally {
-      if (entry.expandQueue === queue) delete entry.expandQueue;
+      if (entry.expandQueue === queue) {
+        delete entry.expandQueue;
+        if (preset && !entry.result) presetExpansions.delete(key);
+      }
+    }
+  }
+
+  function resolveStoredJourney(owner, rawJourneyId) {
+    if (typeof rawJourneyId !== "string" || !rawJourneyId.trim()) {
+      throw missing();
+    }
+    const journeyId = rawJourneyId.trim();
+    if (prepared.has(journeyId)) {
+      return presetExpansions.get(`${owner}:${journeyId}`)?.result ?? prepared.get(journeyId);
+    }
+    return readyJob(owner, journeyId).result;
+  }
+
+  function validateProfileShape(profile, code = "INVALID_INPUT") {
+    if (profile === undefined || profile === null) return;
+    if (typeof profile !== "object" || Array.isArray(profile)) {
+      throw new AppError(code, "处境信息格式不正确。", 400);
+    }
+    if (profile.situation !== undefined && profile.situation !== null && typeof profile.situation !== "string") {
+      throw new AppError(code, "处境内容格式不正确。", 400);
+    }
+    if (profile.concernsOn !== undefined && profile.concernsOn !== null && !Array.isArray(profile.concernsOn)) {
+      throw new AppError(code, "在意事项格式不正确。", 400);
+    }
+  }
+
+  function hasGuideCrisisRisk(input, journeyData) {
+    const parts = [];
+    if (input.mode === "ask" && typeof input.question === "string") {
+      const q = input.question.replace(CONTROL_CHARS_RE, "").trim();
+      if (q) parts.push(q);
+    }
+    if (typeof input.profile?.situation === "string") {
+      const s = input.profile.situation.replace(CONTROL_CHARS_RE, "").replace(/\s+/gu, " ").trim();
+      if (s) parts.push(s);
+    }
+    if (Array.isArray(input.profile?.concernsOn)) {
+      const concernLabelByKey = new Map();
+      for (const item of Array.isArray(journeyData?.concerns) ? journeyData.concerns : []) {
+        if (item && typeof item === "object" && typeof item.key === "string" && typeof item.label === "string") {
+          const k = item.key.trim();
+          const l = item.label.replace(CONTROL_CHARS_RE, "").replace(/\s+/gu, " ").trim();
+          if (k && l && !concernLabelByKey.has(k)) concernLabelByKey.set(k, l);
+        }
+      }
+      for (const entry of input.profile.concernsOn) {
+        if (typeof entry !== "string") continue;
+        const key = entry.trim();
+        if (!key) continue;
+        parts.push(key);
+        const label = concernLabelByKey.get(key);
+        if (label) parts.push(label);
+      }
+    }
+    if (input.mode === "ask" && Array.isArray(input.history)) {
+      const valid = [];
+      for (const entry of input.history) {
+        if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+        const role = typeof entry.role === "string" ? entry.role.trim().toLowerCase() : "";
+        if (role !== "user" && role !== "assistant") continue;
+        const rawText = typeof entry.text === "string"
+          ? entry.text
+          : (typeof entry.content === "string" ? entry.content : "");
+        const text = rawText.replace(CONTROL_CHARS_RE, "").replace(/\s+/gu, " ").trim();
+        if (text) valid.push({ role, text });
+      }
+      for (const entry of valid.slice(-4)) {
+        if (entry.role === "user") parts.push(entry.text);
+      }
+    }
+    if (!parts.length) return false;
+    for (const part of parts) {
+      if (screenRisk(part) === "crisis") return true;
+    }
+    return parts.length > 1 && screenRisk(parts.join("\n")) === "crisis";
+  }
+
+  async function runAiSseStream(req, res, { owner, limitField, limitMax, limitMessage, timeoutMs, run }) {
+    if (res.closed || res.destroyed) return;
+    count(owner, limitField, limitMax, limitMessage);
+    const limitEntry = getLimitEntry(owner);
+
+    let streamOpened = false;
+    let disconnected = false;
+    let timedOut = false;
+    let doneSent = false;
+    let heartbeat = null;
+    let timeoutTimer = null;
+
+    const controller = new AbortController();
+    const signal = controller.signal;
+
+    const markDisconnected = () => {
+      if (disconnected) return;
+      disconnected = true;
+      if (!controller.signal.aborted) {
+        controller.abort(new DOMException("Client disconnected", "AbortError"));
+      }
+    };
+    const onDisconnect = () => {
+      if (!res.writableEnded) markDisconnected();
+    };
+    const canWrite = () => streamOpened && !disconnected && !res.destroyed && !res.writableEnded;
+
+    const openStream = () => {
+      if (streamOpened || disconnected || res.destroyed || res.writableEnded) return;
+      streamOpened = true;
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        "X-Accel-Buffering": "no"
+      });
+      res.flushHeaders?.();
+      try {
+        res.write(": connected\n\n");
+      } catch {
+        markDisconnected();
+        return;
+      }
+      heartbeat = setInterval(() => {
+        if (!canWrite()) return;
+        try {
+          res.write(": heartbeat\n\n");
+        } catch {
+          markDisconnected();
+        }
+      }, aiSseHeartbeatMs);
+      heartbeat.unref?.();
+    };
+
+    const writeEvent = (event) => {
+      if (disconnected || doneSent) return;
+      openStream();
+      if (!canWrite()) return;
+      if (event?.type === "done") doneSent = true;
+      try {
+        res.write(`data: ${JSON.stringify(event)}\n\n`);
+      } catch {
+        markDisconnected();
+      }
+    };
+
+    res.on("close", onDisconnect);
+    req.on("aborted", onDisconnect);
+    timeoutTimer = setTimeout(() => {
+      timedOut = true;
+      if (!controller.signal.aborted) {
+        controller.abort(new DOMException("Timed out", "TimeoutError"));
+      }
+    }, timeoutMs);
+    timeoutTimer.unref?.();
+
+    const streamLlm = llm && typeof llm === "object"
+      ? {
+          get ready() { return llm.ready; },
+          json: typeof llm.json === "function"
+            ? (...args) => {
+                openStream();
+                return llm.json(...args);
+              }
+            : llm.json
+        }
+      : llm;
+
+    try {
+      await run({
+        llm: streamLlm,
+        guard: (items, ctx) => guardAi(items, ctx, { llm, signal }),
+        signal,
+        onEvent: writeEvent
+      });
+      if (!disconnected && !doneSent) {
+        if (timedOut) {
+          writeEvent({ type: "unavailable", reason: "model-unavailable" });
+        }
+        if (streamOpened || timedOut) {
+          writeEvent({ type: "done" });
+        }
+      }
+    } catch (error) {
+      if (!streamOpened) {
+        limitEntry[limitField] = Math.max(0, limitEntry[limitField] - 1);
+        throw error;
+      }
+      if (!disconnected && !doneSent) {
+        writeEvent({ type: "unavailable", reason: "model-unavailable" });
+        writeEvent({ type: "done" });
+      }
+    } finally {
+      if (timeoutTimer !== null) clearTimeout(timeoutTimer);
+      if (heartbeat !== null) clearInterval(heartbeat);
+      res.off("close", onDisconnect);
+      req.off("aborted", onDisconnect);
+      if (streamOpened && !res.writableEnded && !res.destroyed) res.end();
     }
   }
 
@@ -574,13 +793,13 @@ export async function createApp({
 
       if (method === "POST" && path === "/api/understand") {
         const input = await body(req, trustProxy);
-        validateSituation(input.situation);
+        const situation = validateSituation(input.situation);
         if (zhihu.quotaExhausted) throw quotaExhaustedError();
         if (llm.ready === false) throw new AppError("MODEL_SETUP", "实时问路正在等待模型配置，可以先看看准备好的路口。", 503);
         count(owner, "understand", understandLimit);
-        const outline = await understand(input.situation, llm, AbortSignal.timeout(42000));
+        const outline = await understand(situation, llm, AbortSignal.timeout(42000));
         const id = randomUUID();
-        setBounded(outlines, id, { owner, outline, expires: Date.now() + 900000 }, MAX_OUTLINES);
+        setBounded(outlines, id, { owner, outline: { ...outline, situation }, expires: Date.now() + 900000 }, MAX_OUTLINES);
         return send(res, 200, {
           id,
           title: outline.title,
@@ -771,6 +990,79 @@ export async function createApp({
             : { Vary: "Cookie" };
           return send(res, safe.status, { error: formatError(safe) }, headers);
         }
+      }
+
+      if (method === "POST" && path === "/api/debate") {
+        const input = await body(req, trustProxy, 65536);
+        const journeyData = resolveStoredJourney(owner, input.journeyId);
+        if (typeof input.doubt !== "string") {
+          throw new AppError("INVALID_INPUT", "请用 1 到 500 字说说你最拿不准什么。", 400);
+        }
+        const trimmedDoubt = input.doubt.replace(CONTROL_CHARS_RE, "").trim();
+        const doubtLen = Array.from(trimmedDoubt).length;
+        if (doubtLen < 1 || doubtLen > 500) {
+          throw new AppError("INVALID_INPUT", "请用 1 到 500 字说说你最拿不准什么。", 400);
+        }
+        validateProfileShape(input.profile, "INVALID_INPUT");
+        await runAiSseStream(req, res, {
+          owner,
+          limitField: "debate",
+          limitMax: debateLimit,
+          limitMessage: "今天的圆桌次数已用完，可以先看看这页的过来人经历，明天再来。",
+          timeoutMs: debateTimeoutMs,
+          run: ({ llm: streamLlm, guard, signal, onEvent }) => runDebate({
+            journey: journeyData,
+            doubt: trimmedDoubt,
+            profile: input.profile,
+            llm: streamLlm,
+            guard,
+            signal,
+            onEvent
+          })
+        });
+        return;
+      }
+
+      if (method === "POST" && path === "/api/guide") {
+        const input = await body(req, trustProxy, 65536);
+        const journeyData = resolveStoredJourney(owner, input.journeyId);
+        if (input.mode !== "ask" && input.mode !== "tour") {
+          throw new AppError("GUIDE_INPUT", "请选择提问或带路模式。", 400);
+        }
+        validateProfileShape(input.profile, "GUIDE_INPUT");
+        if (!hasGuideCrisisRisk(input, journeyData)) {
+          if (input.history !== undefined && input.history !== null && !Array.isArray(input.history)) {
+            throw new AppError("CHAT_INPUT", "对话历史格式不正确。", 400);
+          }
+          if (input.mode === "ask") {
+            const rawQuestion = typeof input.question === "string"
+              ? input.question.replace(CONTROL_CHARS_RE, "").trim()
+              : "";
+            const questionLen = Array.from(rawQuestion).length;
+            if (questionLen < 2 || questionLen > 300) {
+              throw new AppError("CHAT_QUESTION_REQUIRED", "请用 2 到 300 字说说你想问看山的问题。", 400);
+            }
+          }
+        }
+        await runAiSseStream(req, res, {
+          owner,
+          limitField: "guide",
+          limitMax: guideLimit,
+          limitMessage: "今天和看山聊的次数已经够多了，可以先看看这页的过来人经历，明天再来接着问。",
+          timeoutMs: guideTimeoutMs,
+          run: ({ llm: streamLlm, guard, signal, onEvent }) => runGuide({
+            journey: journeyData,
+            mode: input.mode,
+            question: input.question,
+            history: input.history,
+            profile: input.profile,
+            llm: streamLlm,
+            guard,
+            signal,
+            onEvent
+          })
+        });
+        return;
       }
 
       if (method === "POST" && path === "/api/chat") {

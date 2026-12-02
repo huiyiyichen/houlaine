@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { test } from "node:test";
-import { alignPresetQuote, enrichSnapshot } from "../scripts/refresh-presets.mjs";
+import { guardPrecomputeSnapshot } from "../scripts/precompute.js";
+import { alignPresetQuote, enrichSnapshot, guardPresetSnapshot } from "../scripts/refresh-presets.mjs";
 import { AppError, publicError } from "./errors.js";
 import {
   assembleJourney,
@@ -12,6 +13,7 @@ import {
   buildRefillQueriesForPath,
   cleanModelQuote,
   expandBranch,
+  guardJourneyAi,
   hasAffirmativeRegret,
   hasExplicitBinaryChoice,
   isCleanSentenceBoundary,
@@ -67,12 +69,12 @@ test("buildJourney 首轮仅送 Top 28，漏斗保留去重总数且补捞不重
   ]);
 });
 
-test("SSE 后启动的抽取批次可先推已对齐卡片，拒绝改字并对 id 去重", async () => {
+test("SSE 仅在二次复核之后推送卡片，拒绝改字并对 id 去重", async () => {
   const outline = { title: "留在大城市还是回家？", paths: { a: { name: "留在大城市" }, b: { name: "回家" } } };
   const excerpt = "我在上海工作第二年搬到了地铁末站附近，每天坐四十分钟地铁去上班以后舒服多了。";
   const records = Array.from({ length: 9 }, (_, i) => ({ Url: `https://www.zhihu.com/answer/${9701 + i}`, ContentText: excerpt }));
   const slow = Promise.withResolvers();
-  const fastStarted = Promise.withResolvers();
+  const fastDone = Promise.withResolvers();
   const events = [];
   const build = buildJourney(outline, [], { quotaExhausted: true, search: async () => records }, {
     ready: true,
@@ -80,33 +82,36 @@ test("SSE 后启动的抽取批次可先推已对齐卡片，拒绝改字并对 
       if (input.sources) {
         const firstBatch = input.sources.length === 8;
         if (firstBatch) await slow.promise;
-        else fastStarted.resolve();
         const items = input.sources.map(({ key }) => ({
           key, is_first_person: true, path: "a", stage: 1, quote: key === "answer:9701" ? excerpt.replace("四十", "三十") : excerpt
         }));
+        if (!firstBatch) fastDone.resolve();
         return { items: [...items, items[0]] };
       }
       if (instructions.startsWith("独立复核")) return { items: input.cards.map(({ id }) => ({
         id, path: "a", stage: 1, path_evidence: "在上海工作", stage_evidence: "第二年"
       })) };
+      if (input.events) return { groups: [] };
       return {};
     }
   }, (event) => events.push(event));
   try {
-    await fastStarted.promise;
+    await fastDone.promise;
     await new Promise((resolve) => setImmediate(resolve));
-    const pushed = events.filter(({ phase }) => phase === "card");
-    assert.deepEqual(pushed.map(({ card }) => card.id), ["answer-9709"]);
-    assert.deepEqual(pushed[0].card.span, { start: 0, end: excerpt.length });
+    assert.equal(events.some(({ phase }) => phase === "card"), false, "二次复核前不应提前推送 card 事件");
     assert.equal(events.some(({ phase }) => phase === "verifying"), false);
   } finally {
     slow.resolve();
   }
   const result = await build;
+  const verifyIndex = events.findIndex(({ phase }) => phase === "verifying");
+  const firstCardIndex = events.findIndex(({ phase }) => phase === "card");
+  assert.ok(verifyIndex >= 0 && firstCardIndex > verifyIndex, "所有 card 事件必须在 verifying 之后发出");
   const pushed = events.filter(({ phase }) => phase === "card").map(({ card }) => card.id);
   assert.equal(pushed.length, 8);
   assert.equal(new Set(pushed).size, 8);
   assert.ok(!pushed.includes("answer-9701"));
+  assert.deepEqual(events.find(({ phase }) => phase === "card").card.span, { start: 0, end: excerpt.length });
   assert.equal(result.funnel.dropped_mismatch, 1);
 });
 
@@ -143,6 +148,10 @@ test("buildJourney 恢复实体解码后的引文物理切片，双端改道和�
         { id: "answer-9801", path: "b", stage: 4, path_evidence: "去了企业做研发", transition: dual },
         { id: "answer-9802", path: "a", stage: 1, path_evidence: "我读博第二年", stage_evidence: "第二年" }
       ] };
+      if (instructions.startsWith("你是独立的内容复核员")) {
+        return { items: input.items.map(({ id }) => ({ id, verdict: "supported" })) };
+      }
+      if (input.events) return { groups: [] };
       assert.deepEqual(input.cards[0].factors.find(({ id }) => id === factor.id), factor);
       return { graph: { conditions: [axis], factors: [{ ...factor, cardIds: ["answer-9801"], expandQuery: "企业研发 通勤 亲身经历" }] } };
     }
@@ -397,85 +406,123 @@ test("每条路独立分组，陌生、重复和跨路 ID 或调用失败会使�
   }
 });
 
-test("expandBranch 定向并发搜词与母问题长尾召回，审验新增卡、合并反例与补齐空白", async () => {
-  const outline = { title: "留在上海还是回县城？", paths: { a: { name: "留在上海" }, b: { name: "回县城" } } };
-  const question = { title: "从上海回县城后的通勤怎么样？", url: "https://www.zhihu.com/question/9900" };
-  const factor = { id: "fac_commute", label: "通勤开支", evidence: "通勤开支却超过我刚入职时的预算" };
-  const oldText = "我留在上海工作第二年搬到了市区，通勤开支却超过我刚入职时的预算，后来每月都重算一遍。";
-  const old = { Url: "https://www.zhihu.com/answer/9901", ContentText: oldText };
-  const journey = { ...assembleJourney(outline, normalizeSources([old]), [
-    { key: "answer:9901", is_first_person: true, path: "a", stage: 1, quote: oldText, factors: [factor] }
-  ]), recommendedQuestions: [question] };
+test("expandBranch 支持 pin 与 later 起点并发搜词（含可选 hint）、走二次复核并挂树合并", async () => {
+  const outline = {
+    title: "留在上海还是回县城？",
+    paths: { a: { name: "留在上海" }, b: { name: "回县城" } },
+    questions: [
+      { options: [{ label: "通勤距离", tag: "通勤" }, { label: "日常开销", tag: "开销" }, { label: "说不清", tag: null }] },
+      { options: [{ label: "工作节奏", tag: "节奏" }, { label: "说不清", tag: null }, { label: "再看看", tag: null }] }
+    ]
+  };
+  const oldEvent = "我留在上海工作第二年搬到了市区，通勤开支却超过我刚入职时的预算。";
+  const oldLater = "后来我改住到郊区地铁站旁边，每天多花半小时。";
+  const old = { Url: "https://www.zhihu.com/answer/9901", ContentText: oldEvent + oldLater };
+  const baseEvent = "我回县城工作第一年从家骑车去单位，每天只要十分钟。";
+  const baseLater = "后来我调去了县城里的技术岗，周末能回家吃晚饭。";
+  const baseB = { Url: "https://www.zhihu.com/answer/9900", ContentText: baseEvent + baseLater };
+  const journey = assembleJourney(outline, normalizeSources([old, baseB]), [
+    { key: "answer:9901", is_first_person: true, path: "a", stage: 1, quote: oldEvent + oldLater, event: { quote: oldEvent }, later: { quote: oldLater } },
+    { key: "answer:9900", is_first_person: true, path: "b", stage: 0, quote: baseEvent + baseLater, event: { quote: baseEvent }, later: { quote: baseLater } }
+  ], {}, ["通勤"]);
+  const bPin = journey.tree.pins.find((pin) => pin.path === "b");
+  assert.ok(bPin);
+
   const from = "我曾在上海做了三年工程项目。";
-  const to = "我回县城工作的第二年从家骑车去办公室";
-  const text = `${to}，每天只要十分钟，通勤开支终于降了下来。`;
-  const fresh = { AnswerUrl: `${question.url}/answer/9902`, Summary: from + text, Author: { Name: "县城工程师" } };
+  const freshEvent = "我回县城工作的第二年骑车去办公室，每天只要十分钟，通勤开支终于降了下来。";
+  const freshLater = "后来我还帮家里打理了周末的果园。";
+  const freshText = freshEvent + freshLater;
+  const fresh = { Url: "https://www.zhihu.com/answer/9902", ContentText: from + freshText, AuthorName: "县城工程师" };
   const noise = Array.from({ length: 14 }, (_, i) => ({
     Url: `https://www.zhihu.com/answer/${9910 + i}`, ContentText: "行业新闻报道称，园区公布了产学研会议的参会名单。"
   }));
-  let failAnswers = false;
+
   const searched = [];
-  const answerCalls = [];
   const extracted = [];
+  let verifyInput = null;
   const zhihu = {
+    ready: true,
     search: async (query) => {
       searched.push(query);
       await Promise.resolve();
-      if (query === question.title) return [fresh];
-      assert.ok(searched.length >= 2, "两条主搜索应同时发起");
-      return [old, ...noise];
-    },
-    answers: async (url, signal, options) => {
-      answerCalls.push({ url, signal, options });
-      if (failAnswers) throw new AppError("ZHIHU_LIMIT", "额度耗尽", 429);
-      return [old, fresh, fresh];
+      return query.includes("亲身经历") ? [old, ...noise] : [old, fresh];
     }
   };
-  const llm = { json: async (instructions, { focus, sources }) => {
-    assert.match(instructions, /quote,event,later,concerns,role_from_text,tags,conditions,factors,transition/);
-    assert.doesNotMatch(instructions, /\boutcome\b/);
-    assert.equal(focus.targetId, factor.id);
-    extracted.push(...sources.map(({ key }) => key));
-    return { items: sources.map(({ key }) => ({
-      key, is_first_person: true, path: "b", stage: 1,
-      quote: key === "answer:9902" ? text.replace("，", "") : "我回县城买下了三套房和一间商铺，后来靠收租就还完了房贷。",
-      outcome: "switched", factors: [{ ...factor, evidence: "通勤开支终于降了下来" }],
-      transition: { from: "a", to: "b", summary: "从上海工程岗回到县城工作", from_evidence: from, to_evidence: to }
-    })) };
-  } };
-  const request = { targetType: "factor", targetId: factor.id, path: "b", stage: 1, label: factor.label, queryHint: "骑车上下班" };
+  const llm = {
+    ready: true,
+    json: async (instructions, input) => {
+      if (input.sources) {
+        assert.match(instructions, /quote,event,later,concerns,role_from_text,tags,conditions,factors,transition/);
+        assert.equal(input.focus.type, "pin");
+        assert.equal(input.focus.path, "b");
+        extracted.push(...input.sources.map(({ key }) => key));
+        return {
+          items: input.sources.map(({ key }) => ({
+            key, is_first_person: true, path: "b", stage: 1,
+            quote: key === "answer:9902" ? freshText.replace("，", "") : "我回县城买下了三套房和一间商铺，后来靠收租就还完了房贷。",
+            event: { quote: freshEvent },
+            later: { quote: freshLater },
+            concerns: [{ key: "通勤", quote: freshEvent }],
+            transition: { from: "a", to: "b", summary: "从上海工程岗回到县城工作", from_evidence: from, to_evidence: freshEvent }
+          }))
+        };
+      }
+      if (instructions.startsWith("独立复核")) {
+        verifyInput = input;
+        return {
+          items: input.cards.map(({ id }) => ({
+            id, path: "b", stage: 1,
+            path_evidence: "回县城工作的第二年",
+            stage_evidence: "第二年骑车",
+            reached_step: true,
+            transition: { from: "a", to: "b", summary: "从上海工程岗回到县城工作", from_evidence: from, to_evidence: freshEvent }
+          }))
+        };
+      }
+      if (instructions.startsWith("你是独立的内容复核员")) {
+        return { items: input.items.map(({ id }) => ({ id, verdict: "supported" })) };
+      }
+      if (input.events) return { groups: [] };
+      return {};
+    }
+  };
+
+  const longHint = "   骑车上下班通勤方便吗" + "补".repeat(320) + "   ";
   const signal = new AbortController().signal;
-  const result = await expandBranch(journey, request, { zhihu, llm, signal });
+  const result = await expandBranch(journey, { from: { type: "pin", pinId: bPin.id }, hint: longHint }, { zhihu, llm, signal });
+  assert.equal(result.status, "grown");
   assert.equal(searched.length, 2);
   assert.equal(new Set(searched).size, 2);
-  assert.ok(searched.every((query) => /回县城/.test(query) && /通勤开支/.test(query) && /骑车上下班/.test(query)));
-  assert.deepEqual(answerCalls, [{ url: question.url, signal, options: { limit: 30 } }]);
+  assert.ok(searched.some((q) => q.includes("回县城") && q.includes(bPin.label) && q.includes("亲身经历")));
+  assert.ok(searched.some((q) => q.includes("回县城") && q.includes("骑车上下班通勤方便吗")));
+  assert.equal(JSON.stringify(result).includes("骑车上下班通勤方便吗"), false, "hint 不应出现在任何返回里");
   assert.equal(new Set(extracted).size, 12);
   assert.ok(!extracted.includes("answer:9901"));
-  assert.deepEqual(result.cards.map(({ id }) => id), ["answer-9901", "answer-9902"]);
+  assert.equal(verifyInput.step.type, "pin");
+  assert.equal(verifyInput.step.text, bPin.label);
+  assert.equal(verifyInput.cards[0].event, freshEvent);
+
   const [added] = result.addedCards;
   assert.equal(result.addedCards.length, 1);
   assert.equal(added.id, "answer-9902");
-  assert.equal(added.text, text);
+  assert.equal(added.text, freshText);
+  assert.deepEqual(added.event, { quote: freshEvent });
+  assert.deepEqual(added.later, { quote: freshLater });
+  assert.deepEqual(added.concerns, [{ key: "通勤", quote: freshEvent }]);
   assert.equal(added.author, "县城工程师");
-  assert.equal(added.counterExampleId, "answer-9901");
-  assert.equal(result.cards[0].counterExampleId, added.id);
-  assert.equal(journey.cards[0].counterExampleId, null);
-  assert.deepEqual(result.graph.factors.find(({ id }) => id === factor.id).cardIds, ["answer-9901", added.id]);
-  assert.equal(result.map.transitions[0].from_evidence, from);
-  assert.equal(result.map.transitions[0].to_evidence, text);
-  assert.ok(journey.gaps.some(({ path, stage }) => path === "b" && stage === 1));
+  assert.deepEqual(result.tree.pins.find((pin) => pin.id === bPin.id).cardIds, ["answer-9900", "answer-9902"]);
+  assert.equal(result.map.transitions.find((item) => item.card === "answer-9902")?.from_evidence, from);
   assert.ok(!result.gaps.some(({ path, stage }) => path === "b" && stage === 1));
+  assert.equal(journey.cards.length, 2);
 
-  failAnswers = true;
-  const retry = await expandBranch({ ...journey, ...result }, request, { zhihu, llm, signal });
-  assert.equal(searched.at(-1), question.title);
-  assert.equal(answerCalls.length, 2);
-  assert.deepEqual(retry.addedCards, []);
-  assert.equal(retry.cards, result.cards);
-  assert.equal(retry.graph, result.graph);
-  assert.equal(retry.map, result.map);
-  assert.equal(retry.gaps, result.gaps);
+  // later 起点找不到新经历时返回 status: "none"，保留原树并给该卡标 laterSearch: "none"
+  const emptyZhihu = { ready: true, search: async () => [old] };
+  const noneRes = await expandBranch(result.journey, { from: { type: "later", cardId: "answer-9900" } }, { zhihu: emptyZhihu, llm, signal });
+  assert.equal(noneRes.status, "none");
+  assert.deepEqual(noneRes.addedCards, []);
+  assert.deepEqual(noneRes.tree, result.tree);
+  assert.equal(noneRes.journey.cards.find((card) => card.id === "answer-9900").laterSearch, "none");
+  assert.equal(result.journey.cards.find((card) => card.id === "answer-9900").laterSearch, undefined);
 });
 
 test("保留原型中不参与排序的中性选项", async () => {
@@ -2156,6 +2203,26 @@ test("装配拒绝新提取的单端改道，预置仍认旧单段证据", () =>
   assert.deepEqual(prepared.cards[0].transition, { ...transition, evidence: text, from_evidence: null, to_evidence: null });
 });
 
+test("预置快照里 AI 总结被清成空串的改道，装配时照留换路原话；现场装配仍不认没有总结的改道", () => {
+  const fromEvidence = "我读博第二年发现课题根本做不下去。";
+  const toEvidence = "后来我退学进了企业做研发，每天按时下班。";
+  const text = fromEvidence + toEvidence;
+  const sources = normalizeSources([{ Url: "https://www.zhihu.com/answer/9022", ContentText: text }]);
+  const outline = { title: "读博还是工作", paths: { a: { name: "读博" }, b: { name: "工作" } } };
+  const assessment = {
+    key: "answer:9022", is_first_person: true, path: "b", stage: 1, quote: text,
+    transition: { from: "a", to: "b", summary: "", from_evidence: fromEvidence, to_evidence: toEvidence }
+  };
+  const live = assembleJourney(outline, sources, [assessment]);
+  assert.equal(live.cards[0].transition, undefined);
+  const prepared = assembleJourney(outline, sources, [assessment], {}, [], undefined, { prepared: true });
+  assert.equal(prepared.cards[0].transition.summary, "");
+  assert.equal(prepared.cards[0].transition.from_evidence, fromEvidence);
+  assert.equal(prepared.cards[0].transition.to_evidence, toEvidence);
+  assert.equal(prepared.map.transitions[0].summary, "");
+  assert.equal(prepared.map.transitions[0].from_evidence, fromEvidence);
+});
+
 test("刷新快照的新候选拒绝单段改道，离线重排仍认旧单段", async () => {
   const preset = presets.find(({ id }) => id === "city");
   const payload = JSON.parse(await readFile(new URL("../cache/crossroads/city.json", import.meta.url), "utf8"));
@@ -2647,4 +2714,478 @@ test("非传统领域（gap 一年/分手/转码/留学）补捞搜词与否定�
   });
   assert.match(prompt, /否定路 B 搜词改写/);
   assert.match(prompt, /退学\/辞职转行\/折返/);
+});
+
+test("expandBranch 二次复核未通过或跨路的候选卡不得进入结果和树", async () => {
+  const outline = { title: "读博，还是去工作？", paths: { a: { name: "读博" }, b: { name: "去工作" } } };
+  const baseA = "我读博第一年每天泡在实验室里做基础实验，进度虽然慢但挺踏实。";
+  const baseB = "我硕士毕业直接去企业做测试，第一年节奏紧凑但能按月存下钱。";
+  const journey = assembleJourney(outline, normalizeSources([
+    { Url: "https://www.zhihu.com/answer/9950", ContentText: baseA },
+    { Url: "https://www.zhihu.com/answer/9949", ContentText: baseB }
+  ]), [
+    { key: "answer:9950", is_first_person: true, path: "a", stage: 1, quote: baseA },
+    { key: "answer:9949", is_first_person: true, path: "b", stage: 1, quote: baseB }
+  ]);
+  const pinB = journey.tree.pins.find((pin) => pin.path === "b");
+
+  const candFailVerify = "我硕士毕业后进了企业做硬件测试，第一年经常跑产线但上手很快。";
+  const candWrongPath = "我硕士毕业选择读博，博二每天在实验室跑数据压力不小。";
+  const candPass = "我硕士毕业直接去企业做后端开发，第一年加班多但收入涨得明显。";
+  const candAllFail = "我毕业进制造企业做工艺，第二年终于能独立带产线调试。";
+
+  let verifyCalls = 0;
+  let round = 1;
+  const zhihu = {
+    ready: true,
+    search: async () => round === 1
+      ? [
+          { Url: "https://www.zhihu.com/answer/9951", ContentText: candFailVerify },
+          { Url: "https://www.zhihu.com/answer/9952", ContentText: candWrongPath },
+          { Url: "https://www.zhihu.com/answer/9953", ContentText: candPass }
+        ]
+      : [{ Url: "https://www.zhihu.com/answer/9954", ContentText: candAllFail }]
+  };
+  const llm = {
+    ready: true,
+    json: async (instructions, input) => {
+      if (input.sources) {
+        return {
+          items: input.sources.map(({ key, excerpt }) => ({
+            key, is_first_person: true, path: "b", stage: 1, quote: excerpt, event: { quote: excerpt }
+          }))
+        };
+      }
+      if (instructions.startsWith("独立复核")) {
+        verifyCalls++;
+        if (round === 2) return { items: [] };
+        return {
+          items: [
+            // answer-9951 故意缺席复核回执（未通过二次复核）
+            { id: "answer-9952", path: "a", stage: 1, path_evidence: "选择读博", stage_evidence: "博二每天", reached_step: true },
+            { id: "answer-9953", path: "b", stage: 1, path_evidence: "去企业做后端开发", stage_evidence: "第一年加班多", reached_step: true }
+          ]
+        };
+      }
+      if (input.events) return { groups: [] };
+      return {};
+    }
+  };
+
+  const res1 = await expandBranch(journey, { from: { type: "pin", pinId: pinB.id } }, { zhihu, llm });
+  assert.equal(verifyCalls, 1);
+  assert.equal(res1.status, "grown");
+  assert.deepEqual(res1.addedCards.map(({ id }) => id), ["answer-9953"]);
+  const treeIds1 = res1.tree.pins.flatMap(({ cardIds }) => cardIds);
+  assert.ok(treeIds1.includes("answer-9953"));
+  assert.equal(treeIds1.includes("answer-9951"), false, "二次复核未通过的新卡不得进树");
+  assert.equal(treeIds1.includes("answer-9952"), false, "复核后属于另一条路的卡不得进树");
+
+  round = 2;
+  const res2 = await expandBranch(res1.journey, { from: { type: "pin", pinId: pinB.id } }, { zhihu, llm });
+  assert.equal(verifyCalls, 2);
+  assert.equal(res2.status, "none");
+  assert.deepEqual(res2.addedCards, []);
+  assert.deepEqual(res2.tree, res1.tree);
+});
+
+test("expandBranch 二次复核未明确确认 reached_step === true 的新卡不得进树", async () => {
+  const outline = { title: "读博，还是去工作？", paths: { a: { name: "读博" }, b: { name: "去工作" } } };
+  const parentEvent = "我读博第二年课题一直没有进展，心里特别焦虑。";
+  const parentLater = "后来我申请换了课题组重新开题，半年才稳住节奏。";
+  const otherB = "我硕士毕业直接进企业做算法，头两年项目压力不小。";
+  const journey = assembleJourney(outline, normalizeSources([
+    { Url: "https://www.zhihu.com/answer/9960", ContentText: parentEvent + parentLater },
+    { Url: "https://www.zhihu.com/answer/9959", ContentText: otherB }
+  ]), [
+    {
+      key: "answer:9960", is_first_person: true, path: "a", stage: 1,
+      quote: parentEvent + parentLater, event: { quote: parentEvent }, later: { quote: parentLater }
+    },
+    { key: "answer:9959", is_first_person: true, path: "b", stage: 1, quote: otherB }
+  ]);
+
+  const candidates = [
+    { id: 9961, text: "我读博第三年换了实验方案，虽然还是原课题组但效率高了不少。" },
+    { id: 9962, text: "我读博第三年整理论文投稿，反复大修两次才终于录用。" },
+    { id: 9963, text: "我读博第三年每天泡在实验室补数据，年底把开题报告补完了。" },
+    { id: 9964, text: "我读博第三年也申请换了课题组重新开题，熬过半年后顺利发出了论文。" }
+  ];
+  let verifyInstructions = "";
+  let verifyInput = null;
+  let allFalse = false;
+  const zhihu = {
+    ready: true,
+    search: async () => (allFalse
+      ? [{ Url: "https://www.zhihu.com/answer/9965", ContentText: "我读博第四年一直在原组写毕业论文，基本没有换方向。" }]
+      : candidates.map(({ id, text }) => ({ Url: `https://www.zhihu.com/answer/${id}`, ContentText: text })))
+  };
+  const llm = {
+    ready: true,
+    json: async (instructions, input) => {
+      if (input.sources) {
+        return {
+          items: input.sources.map(({ key, excerpt }) => ({
+            key, is_first_person: true, path: "a", stage: 2, quote: excerpt, event: { quote: excerpt }
+          }))
+        };
+      }
+      if (instructions.startsWith("独立复核")) {
+        verifyInstructions = instructions;
+        verifyInput = input;
+        if (allFalse) {
+          return {
+            items: [{
+              id: "answer-9965", path: "a", stage: 2,
+              path_evidence: "读博第四年", stage_evidence: "第四年", reached_step: false
+            }]
+          };
+        }
+        return {
+          items: [
+            { id: "answer-9961", path: "a", stage: 2, path_evidence: "读博第三年", stage_evidence: "第三年", reached_step: false },
+            { id: "answer-9962", path: "a", stage: 2, path_evidence: "读博第三年", stage_evidence: "第三年" },
+            { id: "answer-9963", path: "a", stage: 2, path_evidence: "读博第三年", stage_evidence: "第三年", reached_step: "true" },
+            { id: "answer-9964", path: "a", stage: 2, path_evidence: "读博第三年", stage_evidence: "第三年", reached_step: true }
+          ]
+        };
+      }
+      if (input.events) {
+        return { groups: [{ label: "换课题组", cardIds: input.events.map(({ id }) => id) }] };
+      }
+      return {};
+    }
+  };
+
+  const res = await expandBranch(journey, { from: { type: "later", cardId: "answer-9960" } }, { zhihu, llm });
+  assert.match(verifyInstructions, /reached_step/);
+  assert.deepEqual(verifyInput.step, { type: "later", text: parentLater });
+  assert.equal(verifyInput.cards.length, 4);
+  assert.ok(verifyInput.cards.every((card) => typeof card.event === "string" && card.event.length > 0));
+  assert.equal(res.status, "grown");
+  assert.deepEqual(res.addedCards.map(({ id }) => id), ["answer-9964"]);
+  const childPin = res.tree.pins.find((pin) => pin.parent.type === "later" && pin.parent.cardId === "answer-9960");
+  assert.ok(childPin);
+  assert.equal(childPin.label, "换课题组");
+  assert.equal(childPin.origin, "live");
+  assert.deepEqual(childPin.cardIds, ["answer-9964"]);
+  const allTreeIds = res.tree.pins.flatMap(({ cardIds }) => cardIds);
+  for (const droppedId of ["answer-9961", "answer-9962", "answer-9963"]) {
+    assert.equal(allTreeIds.includes(droppedId), false, `${droppedId} 未明确确认 reached_step===true，不得进树`);
+  }
+
+  allFalse = true;
+  const noneRes = await expandBranch(journey, { from: { type: "later", cardId: "answer-9960" } }, { zhihu, llm });
+  assert.equal(noneRes.status, "none");
+  assert.deepEqual(noneRes.addedCards, []);
+  assert.deepEqual(noneRes.tree, journey.tree);
+  assert.equal(noneRes.journey.cards.find((card) => card.id === "answer-9960").laterSearch, "none");
+});
+
+test("buildJourney 首轮与补捞的 card 进度事件只在二次复核后发出，绝不推未过复核的卡且不重发", async () => {
+  const outline = {
+    title: "读博，还是去工作？",
+    paths: { a: { name: "读博" }, b: { name: "去工作" } },
+    queries: {
+      a: ["读博 第一年 经历", "读博 几年后 现状", "读博 后悔"],
+      b: ["硕士 工作 第一年 经历", "硕士 工作 几年后 现状", "硕士 工作 后悔"]
+    }
+  };
+  const round1 = [
+    { Url: "https://www.zhihu.com/answer/9971", ContentText: "我读博第一年每周都在补实验数据，节奏紧张但导师会帮着看方向。" },
+    { Url: "https://www.zhihu.com/answer/9972", ContentText: "我当时在校园里旁听了几节学术报告，感觉气氛挺浓厚的。" },
+    { Url: "https://www.zhihu.com/answer/9973", ContentText: "我原本想找工作，最后还是留下读博第二年发出了第一篇论文。" }
+  ];
+  const refill = [
+    { Url: "https://www.zhihu.com/answer/9974", ContentText: "我毕业那年看了不少招聘信息，还在几个城市之间反复衡量。" },
+    { Url: "https://www.zhihu.com/answer/9975", ContentText: "我硕士毕业直接去企业工作第一年，虽然忙但收入和成长都很实在。" }
+  ];
+  let searchCalls = 0;
+  let synthesisPrompt = "";
+  const zhihu = {
+    search: async () => (++searchCalls <= 6 ? round1 : refill),
+    recommend: async () => []
+  };
+  const llm = {
+    ready: true,
+    json: async (instructions, input) => {
+      if (input.sources) {
+        return {
+          items: input.sources.map(({ key, excerpt }) => ({
+            key,
+            is_first_person: true,
+            path: key === "answer:9971" || key === "answer:9972" ? "a" : "b",
+            stage: 1,
+            quote: excerpt
+          }))
+        };
+      }
+      if (instructions.startsWith("独立复核")) {
+        return {
+          items: input.cards.flatMap(({ id }) => {
+            if (id === "answer-9971") return [{ id, path: "a", stage: 1, path_evidence: "读博第一年", stage_evidence: "第一年" }];
+            if (id === "answer-9972") return []; // 首轮未过复核
+            if (id === "answer-9973") return [{ id, path: "a", stage: 1, path_evidence: "留下读博", stage_evidence: "第二年" }]; // 路线由 b 纠正为 a
+            if (id === "answer-9974") return [{ id, path: "b", stage: 1, path_evidence: "原文不存在的证据", stage_evidence: "第一年" }]; // 补捞证据不匹配
+            if (id === "answer-9975") return [{ id, path: "b", stage: 1, path_evidence: "去企业工作", stage_evidence: "第一年" }];
+            return [];
+          })
+        };
+      }
+      if (input.events) return { groups: [] };
+      if (input.stageMap) {
+        synthesisPrompt = instructions;
+        return { stages: [], map: { a: [], b: [], regrets: [] } };
+      }
+      return {};
+    }
+  };
+
+  const events = [];
+  const result = await buildJourney(outline, [], zhihu, llm, (event) => events.push(event));
+  const verifyIndex = events.findIndex(({ phase }) => phase === "verifying");
+  const refillIndex = events.findIndex(({ phase }) => phase === "refilling");
+  assert.ok(verifyIndex >= 0 && refillIndex > verifyIndex);
+
+  const cardEvents = events.map((event, index) => ({ event, index })).filter(({ event }) => event.phase === "card");
+  assert.ok(cardEvents.every(({ index }) => index > verifyIndex), "任何 card 事件都不能早于 verifying");
+
+  const round1Cards = cardEvents.filter(({ index }) => index < refillIndex).map(({ event }) => event.card);
+  const refillCards = cardEvents.filter(({ index }) => index > refillIndex).map(({ event }) => event.card);
+  assert.deepEqual(round1Cards.map(({ id, path }) => [id, path]), [["answer-9971", "a"], ["answer-9973", "a"]]);
+  assert.deepEqual(refillCards.map(({ id, path }) => [id, path]), [["answer-9975", "b"]]);
+  assert.equal(cardEvents.some(({ event }) => event.card.id === "answer-9972" || event.card.id === "answer-9974"), false);
+  assert.deepEqual(result.cards.map(({ id }) => id).sort(), ["answer-9971", "answer-9973", "answer-9975"]);
+  assert.match(synthesisPrompt, /不用「我、我们」/);
+  assert.match(synthesisPrompt, /不装成过来人/);
+});
+
+test("guardJourneyAi 统一送 guardAi 核对，未通过的旁白、后悔和改道总结不出现在结果里，模型不可用时全部清空", async () => {
+  const outline = { title: "读博，还是去工作？", paths: { a: { name: "读博" }, b: { name: "去工作" } } };
+  const fromA = "我本科毕业后工作两年，积累了一点工程经验。";
+  const toA = "后来辞职回来读博，现在有点后悔当初草率决定。";
+  const fromB = "我刚入学读博时以为自己适合做基础科研。";
+  const toB = "博二我办理退学转去企业做研发，现在有点后悔当初草率决定。";
+  const steadyA = "我读博第三年换了新课题，重新整理了实验方案之后进度稳了下来。";
+
+  const sources = normalizeSources([
+    { Url: "https://www.zhihu.com/answer/9981", AuthorName: "甲君", ContentText: fromA + toA },
+    { Url: "https://www.zhihu.com/answer/9982", AuthorName: "乙君", ContentText: fromB + toB },
+    { Url: "https://www.zhihu.com/answer/9983", AuthorName: "丙君", ContentText: steadyA }
+  ]);
+  const assessments = [
+    {
+      key: "answer:9981", is_first_person: true, path: "a", stage: 0, quote: fromA + toA,
+      transition: { from: "b", to: "a", summary: "工作两年后辞职回来读博", from_evidence: fromA, to_evidence: toA }
+    },
+    {
+      key: "answer:9982", is_first_person: true, path: "b", stage: 1, quote: fromB + toB,
+      transition: { from: "a", to: "b", summary: "读博中途退学转去企业做研发", from_evidence: fromB, to_evidence: toB }
+    },
+    { key: "answer:9983", is_first_person: true, path: "a", stage: 2, quote: steadyA }
+  ];
+  const journey = assembleJourney(outline, sources, assessments, {
+    stages: [
+      { id: 0, narration: "有过来人在做决定那年辞职回来读博。", from: ["answer-9981"] },
+      { id: 1, narration: "我在第一年退学去企业做研发后觉得很轻松。", from: ["answer-9982"] },
+      { id: 2, narration: "一位讲述者在第三年换了新课题后进度稳了下来。", from: ["answer-9983"] }
+    ],
+    map: {
+      a: [],
+      b: [],
+      regrets: [
+        { path: "a", text: "有过来人提到辞职回来读博后很后悔。", from: ["answer-9981"] },
+        { path: "b", text: "一位讲述者提到退学后心里有些后悔。", from: ["answer-9982"] }
+      ]
+    }
+  });
+  const snapshotBefore = structuredClone(journey);
+
+  let guardCalls = 0;
+  let seenInput = null;
+  const llm = {
+    ready: true,
+    json: async (instructions, input) => {
+      assert.ok(instructions.startsWith("你是独立的内容复核员"));
+      guardCalls++;
+      seenInput = input;
+      return {
+        items: input.items.map(({ id }) => ({
+          id,
+          verdict: id === "stage:2" || id === "transition:1"
+            ? "unsupported"
+            : (id === "regret:1" ? "contradicts" : "supported")
+        }))
+      };
+    }
+  };
+
+  const guarded = await guardJourneyAi(journey, { llm, userText: "研二材料专业纠结读博还是工作" });
+  assert.equal(guardCalls, 1, "旁白、后悔、改道总结应合为一批送 guardAi");
+  assert.equal(seenInput.userText, "研二材料专业纠结读博还是工作");
+  const sentIds = seenInput.items.map(({ id }) => id);
+  assert.equal(sentIds.includes("stage:1"), false, "带第一人称「我」的旁白应被 guardAi 程序核对直接拦下");
+  assert.ok(sentIds.includes("stage:0") && sentIds.includes("stage:2"));
+  assert.ok(sentIds.includes("regret:0") && sentIds.includes("regret:1"));
+  assert.ok(sentIds.includes("transition:0") && sentIds.includes("transition:1"));
+
+  assert.equal(guarded.stages[0].narration, "有过来人在做决定那年辞职回来读博。");
+  assert.deepEqual(guarded.stages[0].from, ["answer-9981"]);
+  assert.equal(guarded.stages[1].narration, "");
+  assert.deepEqual(guarded.stages[1].from, []);
+  assert.equal(guarded.stages[2].narration, "");
+  assert.deepEqual(guarded.stages[2].from, []);
+  assert.deepEqual(guarded.map.regrets.map(({ from }) => from), [["answer-9981"]]);
+
+  const card1 = guarded.cards.find(({ id }) => id === "answer-9981");
+  const card2 = guarded.cards.find(({ id }) => id === "answer-9982");
+  assert.equal(card1.transition.summary, "工作两年后辞职回来读博");
+  assert.equal(card2.transition.summary, "");
+  assert.equal(card2.transition.from_evidence, fromB);
+  assert.equal(card2.transition.to_evidence, toB);
+  assert.equal(guarded.map.transitions.find(({ card }) => card === "answer-9982").summary, "");
+  assert.equal(guarded.map.transitions.find(({ card }) => card === "answer-9982").from_evidence, fromB);
+  assert.deepEqual(journey, snapshotBefore, "guardJourneyAi 不应修改入参 journey");
+
+  // 模型不可用或调用异常时，全部 AI 字段清空，旅程照常返回
+  for (const brokenLlm of [
+    { ready: false, json: async () => ({}) },
+    { ready: true, json: async () => { throw new Error("model down"); } }
+  ]) {
+    const degraded = await guardJourneyAi(journey, { llm: brokenLlm, userText: "" });
+    assert.ok(degraded.stages.every((stage) => stage.narration === "" && stage.from.length === 0));
+    assert.deepEqual(degraded.map.regrets, []);
+    assert.equal(degraded.cards.length, 3);
+    assert.ok(degraded.cards.filter((c) => c.transition).every((c) => c.transition.summary === "" && c.transition.from_evidence));
+    assert.ok(degraded.map.transitions.every((t) => t.summary === "" && t.from_evidence));
+  }
+});
+
+test("expandBranch 对新增卡改道总结过 guardAi，未通过仅清空 summary 保留换路原话", async () => {
+  const outline = { title: "读博，还是去工作？", paths: { a: { name: "读博" }, b: { name: "去工作" } } };
+  const baseB = "我硕士毕业去企业做后端开发，第一年忙但成长挺快。";
+  const journey = assembleJourney(outline, normalizeSources([
+    { Url: "https://www.zhihu.com/answer/9990", ContentText: baseB }
+  ]), [
+    { key: "answer:9990", is_first_person: true, path: "b", stage: 1, quote: baseB }
+  ]);
+  const pinB = journey.tree.pins[0];
+  const from = "我在高校读博一年半后发现课题实在做不下去。";
+  const to = "我退学转去互联网企业做研发，第一年就把节奏理顺了。";
+  const fresh = { Url: "https://www.zhihu.com/answer/9991", ContentText: from + to };
+
+  let guardCalled = false;
+  const result = await expandBranch(journey, { from: { type: "pin", pinId: pinB.id } }, {
+    zhihu: { ready: true, search: async () => [fresh] },
+    llm: {
+      ready: true,
+      json: async (instructions, input) => {
+        if (input.sources) {
+          return {
+            items: [{
+              key: "answer:9991", is_first_person: true, path: "b", stage: 1, quote: to, event: { quote: to },
+              transition: { from: "a", to: "b", summary: "退学转去互联网企业做研发", from_evidence: from, to_evidence: to }
+            }]
+          };
+        }
+        if (instructions.startsWith("独立复核")) {
+          return {
+            items: [{
+              id: "answer-9991", path: "b", stage: 1, path_evidence: "互联网企业做研发", stage_evidence: "第一年就把",
+              reached_step: true,
+              transition: { from: "a", to: "b", summary: "退学转去互联网企业做研发", from_evidence: from, to_evidence: to }
+            }]
+          };
+        }
+        if (instructions.startsWith("你是独立的内容复核员")) {
+          guardCalled = true;
+          return { items: input.items.map(({ id }) => ({ id, verdict: "unsupported" })) };
+        }
+        return {};
+      }
+    }
+  });
+  assert.equal(guardCalled, true);
+  assert.equal(result.status, "grown");
+  assert.equal(result.addedCards[0].transition.summary, "");
+  assert.equal(result.addedCards[0].transition.from_evidence, from);
+  assert.equal(result.addedCards[0].transition.to_evidence, to);
+  assert.equal(result.map.transitions.find(({ card }) => card === "answer-9991").summary, "");
+});
+
+test("guardPrecomputeSnapshot 与 guardPresetSnapshot 复用 guardJourneyAi 清除未通过的 AI 字段", async () => {
+  const preset = presets.find(({ id }) => id === "phd");
+  const tags = preset.questions.flatMap(({ options }) => options.map(({ tag }) => tag).filter(Boolean));
+  const from = "我读博一年后发现实验方向一直推进不了，决定办理退学手续离开实验室。";
+  const to = "我退学进了企业做算法工程，头两年每天跟着项目上线虽然很忙，但收入和成长都很充实。";
+  const textA = "我刚入学读博第一年每天都在看文献写综述，课题迟迟定不下来，其实挺后悔当初没先工作。";
+  const snapshot = {
+    generated_at: "2026-12-01T00:00:00.000Z",
+    sources: [
+      { Url: "https://www.zhihu.com/answer/9995", AuthorName: "甲同学", ContentText: textA },
+      { Url: "https://www.zhihu.com/answer/9996", AuthorName: "乙同学", ContentText: from + to }
+    ],
+    assessments: [
+      { key: "answer:9995", is_first_person: true, path: "a", stage: 0, quote: textA, tags: [tags[0]] },
+      {
+        key: "answer:9996", is_first_person: true, path: "b", stage: 1, quote: to, tags: [tags[0]],
+        transition: { from: "a", to: "b", summary: "读博一年后退学进企业做算法", from_evidence: from, to_evidence: to }
+      }
+    ],
+    synthesis: {
+      stages: [
+        { id: 0, narration: "有过来人在刚入学读博时记录了自己的真实感受。", from: ["answer-9995"] },
+        { id: 1, narration: "一位讲述者在企业头两年过得非常充实。", from: ["answer-9996"] }
+      ],
+      map: {
+        a: [],
+        b: [],
+        regrets: [{ path: "a", text: "有过来人提到刚读博时后悔没先工作。", from: ["answer-9995"] }]
+      }
+    }
+  };
+  const mockLlm = {
+    ready: true,
+    json: async (instructions, input) => {
+      assert.ok(instructions.startsWith("你是独立的内容复核员"));
+      return {
+        items: input.items.map(({ id }) => ({
+          id,
+          verdict: id === "stage:0" ? "supported" : "unsupported"
+        }))
+      };
+    }
+  };
+  const assembled = assembleJourney(
+    preset, normalizeSources(snapshot.sources), snapshot.assessments, snapshot.synthesis, tags, snapshot.generated_at, { prepared: true }
+  );
+  const precomputed = await guardPrecomputeSnapshot(snapshot, assembled, { llm: mockLlm });
+  const refreshed = await guardPresetSnapshot(preset, snapshot, tags, { llm: mockLlm });
+
+  for (const out of [precomputed, refreshed]) {
+    assert.deepEqual(out.synthesis.stages.map(({ id }) => id), [0]);
+    assert.deepEqual(out.synthesis.map.regrets, []);
+    const tr = out.assessments.find(({ key }) => key === "answer:9996").transition;
+    assert.equal(tr.summary, "");
+    assert.equal(tr.from_evidence, from);
+    assert.equal(tr.to_evidence, to);
+  }
+});
+
+test("journey.js 反统计正则放行过半年与过半个月，仍拦截过半人群统计", () => {
+  const quote = "我在大厂工作两年后辞职回老家，头半年收入降了一截，但作息规律了许多，周末能陪家人。";
+  const sources = normalizeSources([{ Url: "https://www.zhihu.com/answer/9998", AuthorName: "测试者", ContentText: quote }]);
+  const assessments = [{ key: "answer:9998", is_first_person: true, path: "a", stage: 1, quote }];
+  const outline = { title: "留在大城市还是回老家", paths: { a: { name: "回老家" }, b: { name: "留在大城市" } } };
+
+  const allowed = "有讲述者提到过半年才适应新节奏，过半个月才拿到录用通知。";
+  const ok = assembleJourney(outline, sources, assessments, {
+    stages: [{ id: 1, narration: allowed, from: ["answer-9998"] }]
+  });
+  assert.equal(ok.stages[1].narration, allowed);
+
+  const blocked = assembleJourney(outline, sources, assessments, {
+    stages: [{ id: 1, narration: "过半返乡者觉得收入下降。", from: ["answer-9998"] }]
+  });
+  assert.equal(blocked.stages[1].narration, "");
 });
