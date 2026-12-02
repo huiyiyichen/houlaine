@@ -1,6 +1,7 @@
 import { stageNames, undatedStageName } from "./presets.js";
 
 const stageLabel = ({ stage }) => stageNames[stage] ?? undatedStageName;
+const isStageLabel = (label) => stageNames.includes(label) || label === undatedStageName;
 
 export function groupByStage(cards) {
   const groups = new Map();
@@ -32,7 +33,7 @@ export function buildTree({ cards, groups, origin = "live" }) {
     const path = group.path ?? cardsById.get(cardIds[0])?.path;
     if (!["a", "b"].includes(path)) throw new Error("图钉路线无效");
     if (typeof label !== "string" || !label.trim() || typeof labelByAI !== "boolean" ||
-        (labelByAI && [...label].length > 8)) throw new Error("图钉名无效");
+        (labelByAI ? [...label].length > 8 : !isStageLabel(label))) throw new Error("图钉名无效");
     const pinOrigin = group.origin ?? origin;
     if (!["preset", "live"].includes(pinOrigin)) throw new Error("图钉来源无效");
 
@@ -47,7 +48,6 @@ export function buildTree({ cards, groups, origin = "live" }) {
     for (const cardId of cardIds) {
       const card = cardsById.get(cardId);
       if (!card || card.path !== path || pinByCard.has(cardId)) throw new Error("图钉引用了不存在、跨路或重复的卡片");
-      if (!labelByAI && label !== stageLabel(card)) throw new Error("图钉名与卡片阶段不一致");
       pinByCard.set(cardId, id);
     }
     if (parent?.type === "later") {

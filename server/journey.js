@@ -1,10 +1,12 @@
+import { guardAi } from "./ai-check.js";
 import { alignEvidence, alignQuote } from "./aligner.js";
+import { redactPii } from "./chat.js";
 import { AppError } from "./errors.js";
 import { buildGraph, inferOutcome, mergeGraphPatch, verifyDualTransition } from "./graph.js";
 import { stageNames, undatedStageName } from "./presets.js";
 import { rankSources } from "./ranker.js";
 import { boundaries, enforceRisk, screenRisk } from "./risk.js";
-import { buildTree, groupByStage } from "./tree.js";
+import { attachExpansion, buildTree, groupByStage } from "./tree.js";
 import {
   cutsNegationAtWhitespace, endsAtSentenceSeparator, expandToSentence, hasSkippedNegation, plainExcerpt, QUOTE_SEPARATOR, quoteContextRange,
   sentenceCount, verifiedQuote, zhihuUrl
@@ -80,7 +82,7 @@ const unique = (items) => [...new Set(items)];
 const list = (value) => Array.isArray(value) ? value : [];
 
 const statistical =
-  /%|％|百分之|多数|大部分|大多数|绝大多数|大多|一大半|一半以上|过半|半数|[二三四五六七八九十\d]+分之[一二两三四五六七八九十\d]+|大概率|概率|比例|占比|普遍|平均|均值|十有八九|胜率|成功率|更容易成功|是常态|几成|(?:\d+|[一二两三四五六七八九十]+)成(?!(?:绩|长|功|为|员|果|熟|本|家|年|都|立|就|品|分|语|交))/u;
+  /%|％|百分之|多数|大部分|大多数|绝大多数|大多|一大半|一半以上|过半(?![年天月周]|个多?(?:月|学期|小时|钟头))|半数|[二三四五六七八九十\d]+分之[一二两三四五六七八九十\d]+|大概率|概率|比例|占比|普遍|平均|均值|十有八九|胜率|成功率|更容易成功|是常态|几成|(?:\d+|[一二两三四五六七八九十]+)成(?!(?:绩|长|功|为|员|果|熟|本|家|年|都|立|就|品|分|语|交))/u;
 const FORBIDDEN_COPY_RE = /答主|KOL|决策点|时间线|对比|报告|总结|已验证|可信/u;
 
 const KEYBOARD_SMASH_RE = /(?:asdf|sdfg|dfgh|fghj|ghjk|hjkl|qwer|zxcv|xcvb|cvbn|vbnm|abcd|efgh|ijkl|mnop|qrst|uvwx)/;
@@ -881,6 +883,18 @@ export function cardQuoteContext(excerpt, aligned) {
 function journeyConcerns(outline, tags) {
   const rows = list(outline.questions).map(({ options }) => list(options).map(({ tag }) => tag)
     .filter((tag) => typeof tag === "string" && tag.trim()));
+  if (!rows.length && Array.isArray(outline.concerns)) {
+    const seen = new Set();
+    const result = [];
+    for (const item of outline.concerns) {
+      const key = typeof item?.key === "string" ? item.key.trim() : "";
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      result.push({ key, label: safeText(item?.label, 24) || key });
+      if (result.length >= 4) break;
+    }
+    return result;
+  }
   const options = Array.from({ length: Math.max(0, ...rows.map(({ length }) => length)) },
     (_, index) => rows.map((row) => row[index])).flat();
   const preferred = list(outline.conditions).map(({ mappedTag }) => mappedTag);
@@ -1114,7 +1128,7 @@ async function extractExperiences(outline, sources, tags, llm, signal, { onBatch
     'conditions 用输入的条件 id 做键，值为 {weight:0到1之间的数字,evidence:原文连续片段}，没有证据的轴省略。' +
     'factors 填最多三项 [{id,label,evidence}]，用简短、可复用的 id 和具体中文标签，每项须有同一条 excerpt 中的连续原文。' +
     'transition 仅在同一位作者亲身走过一条路后又转向另一条路时填写：{from:"a"或"b",to:"b"或"a",summary:"8到30字客观改道经过",from_evidence:"证明起点路的连续原话",to_evidence:"证明转向终点路的连续原话",evidence:"若有能证明整个改道的≥12字连续原话则附上"}。缺少任一端证据则填 null。' +
-    (focus ? "优先抽取与 focus 指定的路线、阶段或变数相关的经历；若原文支持该变数，将它的 id 和 label 用在对应 factor 中。按原文独立判断路线和阶段。" : "");
+    (focus ? "优先抽取与 focus 指定的路线和起点经历相关的真实讲述，按原文独立判断路线和阶段。" : "");
   const sections = await runBatches(chunks, async (batch) => {
     const inputSources = batch.map(({ key, title, excerpt }) => ({ key, title, excerpt: excerpt.slice(0, 1800) }));
     const section = await llm.json(instructions, {
@@ -1130,30 +1144,205 @@ async function extractExperiences(outline, sources, tags, llm, signal, { onBatch
   return sections.flat();
 }
 
+async function groupPathCards(path, routeCards, llm, signal) {
+  if (!routeCards.length) return [];
+  try {
+    const response = await llm.json(
+      '把同一路上碰到相近事情的卡片分组。只用输入的 id 和 event 原话归纳，输出 {"groups":[{"label":"最多8个字","cardIds":["卡片id"]}]}。' +
+      "同一张卡最多进一组；不确定的卡不要硬分；组名只概括原话里的事。",
+      { path, events: routeCards.map(({ id, event }) => ({ id, event })) },
+      signal
+    );
+    signal?.throwIfAborted();
+    const groups = list(Array.isArray(response) ? response : response?.groups)
+      .map(({ label, cardIds }) => ({ path, label: typeof label === "string" ? label.trim() : label, cardIds }));
+    const assigned = new Set(groups.flatMap(({ cardIds }) => list(cardIds)));
+    const complete = [...groups, ...groupByStage(routeCards.filter(({ id }) => !assigned.has(id)))];
+    buildTree({ cards: routeCards, groups: complete });
+    return complete;
+  } catch {
+    signal?.throwIfAborted();
+    return groupByStage(routeCards);
+  }
+}
+
 async function groupJourneyCards(cards, llm, signal) {
-  const routes = await Promise.all(["a", "b"].map(async (path) => {
-    const routeCards = cards.filter((card) => card.path === path);
-    if (!routeCards.length) return [];
-    try {
-      const response = await llm.json(
-        '把同一路上碰到相近事情的卡片分组。只用输入的 id 和 event 原话归纳，输出 {"groups":[{"label":"最多8个字","cardIds":["卡片id"]}]}。' +
-        "同一张卡最多进一组；不确定的卡不要硬分；组名只概括原话里的事。",
-        { path, events: routeCards.map(({ id, event }) => ({ id, event })) },
-        signal
-      );
-      signal?.throwIfAborted();
-      const groups = list(Array.isArray(response) ? response : response?.groups)
-        .map(({ label, cardIds }) => ({ path, label, cardIds }));
-      const assigned = new Set(groups.flatMap(({ cardIds }) => cardIds));
-      const complete = [...groups, ...groupByStage(routeCards.filter(({ id }) => !assigned.has(id)))];
-      buildTree({ cards: routeCards, groups: complete });
-      return complete;
-    } catch {
-      signal?.throwIfAborted();
-      return groupByStage(routeCards);
-    }
-  }));
+  const routes = await Promise.all(["a", "b"].map((path) =>
+    groupPathCards(path, cards.filter((card) => card.path === path), llm, signal)
+  ));
   return routes.flat();
+}
+
+function journeyPathLabels(journey) {
+  const rawA = journey?.paths?.a?.name ?? (typeof journey?.paths?.a === "string" ? journey.paths.a : "");
+  const rawB = journey?.paths?.b?.name ?? (typeof journey?.paths?.b === "string" ? journey.paths.b : "");
+  return [rawA, rawB]
+    .map((label) => typeof label === "string" ? label.trim() : "")
+    .filter(Boolean);
+}
+
+async function runAiGuardIds(items, ctx, { llm, signal } = {}) {
+  const keptIds = new Set();
+  if (!items.length) return keptIds;
+  signal?.throwIfAborted();
+  try {
+    const result = await guardAi(items, ctx, { llm, signal });
+    signal?.throwIfAborted();
+    if (!result || typeof result !== "object" || !Array.isArray(result.kept) || !Array.isArray(result.dropped)) {
+      return keptIds;
+    }
+    const droppedIds = new Set();
+    for (const entry of result.dropped) {
+      if (typeof entry === "string" && entry) {
+        droppedIds.add(entry);
+      } else if (entry && typeof entry === "object") {
+        if (typeof entry.id === "string" && entry.id) droppedIds.add(entry.id);
+        if (typeof entry.item?.id === "string" && entry.item.id) droppedIds.add(entry.item.id);
+      }
+    }
+    for (const entry of result.kept) {
+      const id = typeof entry?.id === "string" ? entry.id : "";
+      if (id && !droppedIds.has(id)) keptIds.add(id);
+    }
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return new Set();
+  }
+  return keptIds;
+}
+
+export async function guardJourneyAi(journey, { llm, userText = "", signal } = {}) {
+  signal?.throwIfAborted();
+  const rawCards = list(journey?.cards);
+  const rawStages = Array.isArray(journey?.stages) ? journey.stages : null;
+  const rawRegrets = Array.isArray(journey?.map?.regrets) ? journey.map.regrets : null;
+  const items = [];
+
+  if (rawStages) {
+    for (let i = 0; i < rawStages.length; i++) {
+      const stage = rawStages[i];
+      if (typeof stage?.narration !== "string" || !stage.narration.trim()) continue;
+      const from = normalizeFromIds(stage.from);
+      items.push({
+        id: `stage:${i}`,
+        text: stage.narration,
+        refs: from,
+        scope: from,
+        requireRefs: true,
+        maxChars: 90
+      });
+    }
+  }
+
+  if (rawRegrets) {
+    for (let i = 0; i < rawRegrets.length; i++) {
+      const regret = rawRegrets[i];
+      const from = normalizeFromIds(regret?.from);
+      items.push({
+        id: `regret:${i}`,
+        text: typeof regret?.text === "string" ? regret.text : "",
+        refs: from,
+        scope: from,
+        requireRefs: true,
+        maxChars: 90
+      });
+    }
+  }
+
+  for (let i = 0; i < rawCards.length; i++) {
+    const card = rawCards[i];
+    if (!card?.transition || typeof card.transition !== "object") continue;
+    if (typeof card.transition.summary !== "string" || !card.transition.summary.trim()) continue;
+    const cardId = typeof card.id === "string" ? card.id : "";
+    items.push({
+      id: `transition:${i}`,
+      text: card.transition.summary,
+      refs: cardId ? [cardId] : [],
+      scope: cardId ? [cardId] : [],
+      requireRefs: true,
+      maxChars: 90
+    });
+  }
+
+  const ctx = {
+    cards: rawCards,
+    userText: typeof userText === "string" ? userText : "",
+    labels: journeyPathLabels(journey)
+  };
+  const keptIds = await runAiGuardIds(items, ctx, { llm, signal });
+
+  const stages = rawStages
+    ? rawStages.map((stage, i) => {
+        if (!stage || typeof stage !== "object") return stage;
+        const hasNarration = typeof stage.narration === "string" && stage.narration.trim().length > 0;
+        if (!hasNarration || !keptIds.has(`stage:${i}`)) {
+          return { ...stage, narration: "", from: [] };
+        }
+        return { ...stage, from: Array.isArray(stage.from) ? [...stage.from] : [] };
+      })
+    : journey?.stages;
+
+  const clearedTransitionCardIds = new Set();
+  const cards = Array.isArray(journey?.cards)
+    ? rawCards.map((card, i) => {
+        if (!card?.transition || typeof card.transition !== "object") return card;
+        const hasSummary = typeof card.transition.summary === "string" && card.transition.summary.trim().length > 0;
+        if (!hasSummary || keptIds.has(`transition:${i}`)) return card;
+        if (typeof card.id === "string" && card.id) clearedTransitionCardIds.add(card.id);
+        return { ...card, transition: { ...card.transition, summary: "" } };
+      })
+    : journey?.cards;
+
+  const map = journey?.map && typeof journey.map === "object"
+    ? {
+        ...journey.map,
+        ...(rawRegrets ? { regrets: rawRegrets.filter((_, i) => keptIds.has(`regret:${i}`)) } : {}),
+        ...(Array.isArray(journey.map.transitions)
+          ? {
+              transitions: journey.map.transitions.map((entry) =>
+                entry && clearedTransitionCardIds.has(entry.card) ? { ...entry, summary: "" } : entry
+              )
+            }
+          : {})
+      }
+    : journey?.map;
+
+  return {
+    ...journey,
+    ...(rawStages ? { stages } : {}),
+    ...(Array.isArray(journey?.cards) ? { cards } : {}),
+    ...(map !== undefined ? { map } : {})
+  };
+}
+
+async function guardAddedCardTransitions(cards, addedIds, journey, { llm, userText = "", signal } = {}) {
+  const items = [];
+  for (let i = 0; i < cards.length; i++) {
+    const card = cards[i];
+    if (!addedIds.has(card?.id)) continue;
+    if (!card.transition || typeof card.transition !== "object") continue;
+    if (typeof card.transition.summary !== "string" || !card.transition.summary.trim()) continue;
+    items.push({
+      id: `transition:${i}`,
+      text: card.transition.summary,
+      refs: [card.id],
+      scope: [card.id],
+      requireRefs: true,
+      maxChars: 90
+    });
+  }
+  if (!items.length) return cards;
+  const keptIds = await runAiGuardIds(items, {
+    cards,
+    userText: typeof userText === "string" ? userText : "",
+    labels: journeyPathLabels(journey)
+  }, { llm, signal });
+  return cards.map((card, i) => {
+    if (!addedIds.has(card?.id) || !card.transition || typeof card.transition !== "object") return card;
+    if (typeof card.transition.summary !== "string" || !card.transition.summary.trim()) return card;
+    if (keptIds.has(`transition:${i}`)) return card;
+    return { ...card, transition: { ...card.transition, summary: "" } };
+  });
 }
 
 async function runSearchBatch(
@@ -1255,18 +1444,15 @@ export async function buildJourney(outline, tags, zhihu, llm, progress = () => {
   progress({ phase: "read", count: initialCount });
 
   const pushedCardIds = new Set();
-  const extractOptions = {
-    onBatch(batch, items) {
-      const { cards } = collectVerifiedCards(outline, batch, items, tags, { maxPerPath: Infinity, strictQuality: true });
-      for (const { conditions, factors, ...card } of cards) {
-        if (pushedCardIds.has(card.id)) continue;
-        pushedCardIds.add(card.id);
-        progress({ phase: "card", card: { ...card, outcome: inferOutcome(card) } });
-      }
+  const pushVerifiedCards = (cards) => {
+    for (const { conditions, factors, ...card } of cards) {
+      if (pushedCardIds.has(card.id)) continue;
+      pushedCardIds.add(card.id);
+      progress({ phase: "card", card: { ...card, outcome: inferOutcome(card) } });
     }
   };
   if (sources.length) progress({ phase: "extracting", count: sources.length });
-  const assessments = await extractExperiences(outline, sources, tags, llm, signal, extractOptions);
+  const assessments = await extractExperiences(outline, sources, tags, llm, signal);
   const candidates = collectVerifiedCards(outline, sources, assessments, tags, {
     maxPerPath: Infinity,
     strictQuality: true
@@ -1276,6 +1462,7 @@ export async function buildJourney(outline, tags, zhihu, llm, progress = () => {
   if (candidates.cards.length) progress({ phase: "verifying", count: candidates.cards.length });
   let grounded = await verifyExperiencePlacement(outline, sources, assessments, candidates.cards, llm, signal);
   let checked = collectVerifiedCards(outline, sources, grounded, tags, { strictQuality: true });
+  pushVerifiedCards(checked.cards);
 
   const pathStats = Object.fromEntries(["a", "b"].map((path) => {
     const pathCards = checked.cards.filter((card) => card.path === path);
@@ -1367,7 +1554,7 @@ export async function buildJourney(outline, tags, zhihu, llm, progress = () => {
 
     if (incrementalSources.length) {
       try {
-        const incAssessments = await extractExperiences(outline, incrementalSources, tags, llm, signal, extractOptions);
+        const incAssessments = await extractExperiences(outline, incrementalSources, tags, llm, signal);
         const incCandidates = collectVerifiedCards(
           outline,
           incrementalSources,
@@ -1387,6 +1574,7 @@ export async function buildJourney(outline, tags, zhihu, llm, progress = () => {
         for (const { key } of incrementalSources) knownKeys.add(key);
         grounded = mergeAssessments(grounded, incGrounded);
         checked = collectVerifiedCards(outline, sources, grounded, tags, { strictQuality: true });
+        pushVerifiedCards(checked.cards);
       } catch (error) {
         if (signal?.aborted || !checked.cards.length) throw error;
       }
@@ -1428,7 +1616,7 @@ export async function buildJourney(outline, tags, zhihu, llm, progress = () => {
     '"regrets":[{"path":"b","text":"有过来人明确提到后悔没有更早离开。","from":["answer-202"]}]},' +
     '"graph":{"conditions":[],"factors":[{"id":"因子id","label":"具体变数","cardIds":["answer-101"],"expandQuery":"用于继续找经历的搜词"}]}}。' +
     "强制规则：" +
-    "1) stages：id 严格按输入 stageMap 的数字键对应（0=做决定那年，1=第 1 到 2 年，2=第 3 到 4 年，3=5 年以后，4=没提具体年份的讲述），严禁把 id 当作从 1 开始的序号导致时间错位！只为有卡片的 id 写旁白，from 必须是该同一 stage 卡片的 id 数组；写 id=4 时绝不编造年份；旁白用第三人称，不把 AI 写成作者本人。" +
+    "1) stages：id 严格按输入 stageMap 的数字键对应（0=做决定那年，1=第 1 到 2 年，2=第 3 到 4 年，3=5 年以后，4=没提具体年份的讲述），严禁把 id 当作从 1 开始的序号导致时间错位！只为有卡片的 id 写旁白，from 必须是该同一 stage 卡片的 id 数组；写 id=4 时绝不编造年份；旁白 70 字以内，用第三人称，不用「我、我们」，不装成过来人。" +
     "2) map.a 与 map.b：只要该路有至少 1 张卡片，就给出 2 到 3 条具体提醒（每条 18 到 80 字，叙述个体经历里暴露的具体取舍、坑或值得提前核实的细节）。每条 from 必须是 1 到 3 个且全部属于该同一条路的真实卡片 id 数组（原样抄输入里的 id 字段，绝不跨路、绝不编造）。" +
     '3) map.regrets：逐条检查输入卡片原话，只要有卡片明确表达后悔、遗憾或悔意（排除「不后悔」「没后悔」「无遗憾」等否定句），就写进 regrets；path 只能填字符串 "a" 或 "b"（不要写路名），from 填 1 到 3 个该路明确表达后悔的卡片 id 数组。确实没有才留空数组 []。' +
     "4) 严格反统计红线：所有 narration、map.a、map.b、regrets 中严禁出现任何统计、比例或以偏概全词（禁用：%、百分之、多数、大部分、大多数、大多、往往、基本都、通常、常常、几乎都、很多人、是常态、普遍、平均、均值、大概率、概率、比例、占比、一半以上、过半、半数、几成、十有八九、胜率、成功率，也禁止替读者做选择），只说「有过来人提到」「几位讲述者谈到」。" +
@@ -1441,125 +1629,239 @@ export async function buildJourney(outline, tags, zhihu, llm, progress = () => {
     },
     signal
   ), groupJourneyCards(checked.cards, llm, signal)]);
-  return finish(synthesis, groups);
+  const journey = finish(synthesis, groups);
+  const userText = typeof outline.situation === "string" ? redactPii(outline.situation) : "";
+  return await guardJourneyAi(journey, { llm, userText, signal });
 }
 
-function branchFocus(journey, request) {
-  const { targetType, targetId } = request;
-  if (!["factor", "stage", "path"].includes(targetType)) {
-    throw new AppError("INVALID_INPUT", "请选择要深挖的变数、阶段或路线。", 400);
-  }
-  const factor = targetType === "factor" ? list(journey.graph?.factors).find(({ id }) => id === targetId) : null;
-  const stageTarget = targetType === "stage" ? /^(?:stage[-_:])?(?:([ab])[-_:])?([0-3])$/u.exec(targetId) : null;
-  const path = resolvePathKey(request.path ?? stageTarget?.[1] ?? (targetType === "path" ? targetId : null), journey);
-  const stage = isValidStage(request.stage) && request.stage !== UNDATED_STAGE ? request.stage :
-    stageTarget ? Number(stageTarget[2]) : undefined;
-  const label = cleanSearchTerm(request.label ?? factor?.label) || stageNames[stage] ||
-    journey.paths[path]?.name || cleanSearchTerm(targetId);
-  const queryHint = cleanSearchTerm(request.queryHint ?? factor?.expandQuery);
-  return { targetType, targetId, path, stage, label, queryHint, pathBias: factor?.pathBias };
+function laterQueryFocus(quote) {
+  const cleaned = plainExcerpt(quote)
+    .replace(/[“”"'「」『』《》【】]/gu, " ")
+    .replace(/\s+/gu, " ")
+    .trim();
+  const clauses = cleaned.split(/[。！？!?；;，,]/u).map((part) => part.trim()).filter(Boolean);
+  const picked = (clauses.find((part) => Array.from(part).length >= 4) ?? cleaned)
+    .replace(/^(?:后来|之后|然后|结果|最后|现在|如今)?(?:我就?|我也|我)?/u, "")
+    .trim() || cleaned;
+  return Array.from(picked).slice(0, 18).join("").trim();
 }
 
-function findBranchMother(journey, items) {
-  for (const item of [...list(journey.recommendedQuestions ?? journey.recommended_questions), ...items]) {
-    const rawUrl = item?.url ?? item?.Url;
-    const questionUrl = zhihuUrl(item?.QuestionUrl, "question") ?? zhihuUrl(rawUrl, "question");
-    const answerUrl = zhihuUrl(rawUrl) ?? zhihuUrl(item?.AnswerUrl);
-    const mother = answerUrl && /^(https:\/\/(?:www\.)?zhihu\.com\/question\/\d+)\/answer\//u.exec(answerUrl)?.[1];
-    const url = questionUrl || mother;
-    if (url) return { url, title: plainExcerptTitle(item.title ?? item.Title ?? item.QuestionTitle) };
-  }
-  return null;
+function buildPrimaryExpandQuery(pathName, stepFocus) {
+  const cleanPath = cleanSearchTerm(pathName);
+  const cleanStep = cleanSearchTerm(stepFocus);
+  const suffix = "亲身经历";
+  const maxBase = 48 - suffix.length - 1;
+  const combinedBase = unique([cleanPath, cleanStep].filter(Boolean)).join(" ");
+  const base = Array.from(combinedBase).slice(0, maxBase).join("").trim();
+  return cleanSearchTerm([base, suffix].filter(Boolean).join(" "));
 }
 
-async function recallBranchAnswers(mother, zhihu, executedQueries, signal) {
-  if (!mother || typeof zhihu.answers !== "function" || zhihu.questionDiscoveryExhausted) return [];
-  try {
-    const items = list(await zhihu.answers(mother.url, signal, { limit: 30 })).map((item) => ({
-      QuestionTitle: mother.title, ...item
-    }));
-    signal?.throwIfAborted();
-    if (normalizeSources(items).length) return items;
-  } catch {
-    signal?.throwIfAborted();
+export function resolveExpansionTarget(journey, request) {
+  if (!request || typeof request !== "object" || Array.isArray(request)) {
+    throw new AppError("INVALID_INPUT", "请指定要继续深挖的路牌或后来。", 400);
   }
-  if (!mother.title || zhihu.quotaExhausted) return [];
-  try {
-    const { items } = await runSearchBatch([mother.title], zhihu, executedQueries, signal, { allowEmptyError: true });
-    return items;
-  } catch {
-    signal?.throwIfAborted();
-    return [];
+  const from = request.from;
+  if (!from || typeof from !== "object" || Array.isArray(from)) {
+    throw new AppError("INVALID_INPUT", "请指定要继续深挖的路牌或后来。", 400);
   }
-}
+  const pins = list(journey?.tree?.pins);
+  const cards = list(journey?.cards);
+  const placed = new Set(pins.flatMap((pin) => list(pin?.cardIds)));
 
-export async function expandBranch(journey, request, { zhihu, llm, signal }) {
-  signal?.throwIfAborted();
-  if (llm.ready === false) throw new AppError("MODEL_SETUP", "实时问路正在等待模型配置，可以先看看准备好的路口。", 503);
-  const existingCards = journey.cards;
-  const unchanged = { addedCards: [], cards: existingCards, graph: journey.graph, map: journey.map, gaps: journey.gaps };
-  const focus = branchFocus(journey, request);
-  const pathName = journey.paths[focus.path ?? focus.pathBias]?.name;
-  const title = cleanSearchTerm(journey.title);
-  const terms = [focus.label, stageNames[focus.stage], focus.queryHint];
-  const searchQuery = (...parts) => unique(parts.filter(Boolean)).join(" ");
-  const queries = [
-    searchQuery(pathName || title, ...terms, "亲身经历"),
-    searchQuery(title, pathName, ...terms, "后来真实感受")
-  ];
+  let normalizedFrom;
+  let path;
+  let stepText;
+  let stepFocus;
+
+  if (from.type === "pin") {
+    const pinId = typeof from.pinId === "string" ? from.pinId.trim() : "";
+    const pin = pinId ? pins.find((item) => item?.id === pinId) : null;
+    if (!pin || !["a", "b"].includes(pin.path)) {
+      throw new AppError("INVALID_INPUT", "找不到要继续深挖的路牌，请刷新页面后再试。", 400);
+    }
+    normalizedFrom = { type: "pin", pinId: pin.id };
+    path = pin.path;
+    stepText = typeof pin.label === "string" ? pin.label.trim() : "";
+    stepFocus = stepText;
+  } else if (from.type === "later") {
+    const cardId = typeof from.cardId === "string" ? from.cardId.trim() : "";
+    const card = cardId ? cards.find((item) => item?.id === cardId) : null;
+    if (!card || !["a", "b"].includes(card.path) || !placed.has(card.id)) {
+      throw new AppError("INVALID_INPUT", "找不到这段经历，请刷新页面后再试。", 400);
+    }
+    const laterQuote = typeof card.later?.quote === "string" ? card.later.quote.trim() : "";
+    if (!laterQuote) {
+      throw new AppError("INVALID_INPUT", "这段经历没有写到后来，换一段试试吧。", 400);
+    }
+    normalizedFrom = { type: "later", cardId: card.id };
+    path = card.path;
+    stepText = laterQuote;
+    stepFocus = laterQueryFocus(laterQuote);
+  } else {
+    throw new AppError("INVALID_INPUT", "请指定要继续深挖的路牌或后来。", 400);
+  }
+
+  let hint = "";
+  if (request.hint !== undefined && request.hint !== null) {
+    if (typeof request.hint !== "string") {
+      throw new AppError("INVALID_INPUT", "补充问题格式不正确。", 400);
+    }
+    const rawHint = request.hint.trim();
+    if (rawHint) {
+      enforceRisk(screenRisk(rawHint));
+      hint = Array.from(rawHint).slice(0, 300).join("").trim();
+    }
+  }
+
+  const pathName = journey?.paths?.[path]?.name ?? (typeof journey?.paths?.[path] === "string" ? journey.paths[path] : "");
+  const primaryQuery = buildPrimaryExpandQuery(pathName, stepFocus);
+  const hintQuery = hint
+    ? cleanSearchTerm([cleanSearchTerm(pathName), Array.from(hint).slice(0, 28).join("").trim()].filter(Boolean).join(" "))
+    : "";
+  const queries = unique([primaryQuery, hintQuery].filter(Boolean));
   for (const query of queries) enforceRisk(screenRisk(query));
 
+  return {
+    from: normalizedFrom,
+    path,
+    step: { type: normalizedFrom.type, text: stepText },
+    hint,
+    queries
+  };
+}
+
+export async function expandBranch(journey, request, { zhihu, llm, signal } = {}) {
+  signal?.throwIfAborted();
+  const target = resolveExpansionTarget(journey, request);
+  if (!llm || llm.ready === false) throw new AppError("MODEL_SETUP", "实时问路正在等待模型配置，可以先看看准备好的路口。", 503);
+  if (zhihu?.ready === false) throw new AppError("ZHIHU_AUTH", "实时问路正在等待知乎数据连接。", 503);
+  if (zhihu?.quotaExhausted) throw new AppError("ZHIHU_LIMIT", "今天问路的人太多了，先看看这几个准备好的路口。", 429);
+
+  const existingCards = list(journey.cards);
+  const noneResult = () => {
+    if (target.from.type === "later") {
+      const nextCards = existingCards.map((card) =>
+        card.id === target.from.cardId ? { ...card, laterSearch: "none" } : card
+      );
+      const nextJourney = { ...journey, cards: nextCards };
+      return {
+        status: "none",
+        addedCards: [],
+        tree: journey.tree,
+        cards: nextCards,
+        graph: journey.graph,
+        map: journey.map,
+        gaps: journey.gaps,
+        journey: nextJourney
+      };
+    }
+    return {
+      status: "none",
+      addedCards: [],
+      tree: journey.tree,
+      cards: existingCards,
+      graph: journey.graph,
+      map: journey.map,
+      gaps: journey.gaps,
+      journey
+    };
+  };
+
   const executedQueries = new Set();
-  const { items } = await runSearchBatch(queries, zhihu, executedQueries, signal, { allowEmptyError: true });
-  const answers = await recallBranchAnswers(findBranchMother(journey, items), zhihu, executedQueries, signal);
+  const { items } = await runSearchBatch(target.queries, zhihu, executedQueries, signal, { allowEmptyError: false });
   const existingIds = new Set(existingCards.map(({ id }) => normalizeCardId(id)));
-  const freshSources = normalizeSources([...items, ...answers]).filter(({ key }) => !existingIds.has(normalizeCardId(key)));
-  if (!freshSources.length) return unchanged;
+  const freshSources = normalizeSources(items).filter(({ key }) => !existingIds.has(normalizeCardId(key)));
+  if (!freshSources.length) return noneResult();
 
   const outline = { ...journey, conditions: journey.graph?.conditions ?? journey.conditions };
   const tags = unique([...list(journey.tags), ...existingCards.flatMap((card) => list(card.tags)),
     ...list(outline.conditions).map(({ mappedTag }) => mappedTag)].filter(Boolean));
   const { kept: sources } = rankSources(freshSources, {
-    title: journey.title, situation: journey.situation ?? "", paths: journey.paths, tags, queries, maxKeep: 12
+    title: journey.title, situation: journey.situation ?? "", paths: journey.paths, tags, queries: target.queries, maxKeep: 12
   });
+  if (!sources.length) return noneResult();
+
+  const focus = { type: target.from.type, path: target.path, step: target.step.text };
   const assessments = await extractExperiences(outline, sources, tags, llm, signal, { focus });
-  const { cards } = collectVerifiedCards(outline, sources, assessments, tags, { maxPerPath: Infinity, strictQuality: true });
-  const added = cards.filter((card) => (!focus.path || card.path === focus.path) &&
-    (focus.stage === undefined || card.stage === focus.stage));
-  if (!added.length) return unchanged;
+  const candidates = collectVerifiedCards(outline, sources, assessments, tags, { maxPerPath: Infinity, strictQuality: true });
+  if (!candidates.cards.length) return noneResult();
+
+  const grounded = await verifyExperiencePlacement(
+    outline, sources, assessments, candidates.cards, llm, signal, { step: target.step }
+  );
+  const checked = collectVerifiedCards(outline, sources, grounded, tags, { maxPerPath: Infinity, strictQuality: true });
+  const added = checked.cards.filter((card) => card.path === target.path);
+  if (!added.length) return noneResult();
 
   const merged = mergeGraphPatch({
     outline, existingCards, addedCards: added, existingGraph: journey.graph, sourcesById: indexSourcesByCardId(sources), tags
   });
-  const mergedCards = omitEmptyTransitions(merged.cards);
+  let mergedCards = omitEmptyTransitions(merged.cards);
   const addedIds = new Set(merged.addedCardIds);
+  if (!addedIds.size) return noneResult();
+
+  const userText = typeof journey.situation === "string" ? redactPii(journey.situation) : "";
+  mergedCards = await guardAddedCardTransitions(mergedCards, addedIds, journey, { llm, userText, signal });
+  if (target.from.type === "later") {
+    mergedCards = mergedCards.map((card) =>
+      card.id === target.from.cardId && Object.hasOwn(card, "laterSearch")
+        ? (({ laterSearch: _laterSearch, ...rest }) => rest)(card)
+        : card
+    );
+  }
+
+  const addedCards = mergedCards.filter(({ id }) => addedIds.has(id));
+  const tree = target.from.type === "later"
+    ? attachExpansion(journey.tree, target.from, mergedCards, await groupPathCards(target.path, addedCards, llm, signal))
+    : attachExpansion(journey.tree, target.from, mergedCards);
+  const nextMap = { ...journey.map, transitions: buildMapTransitions(mergedCards) };
+  const nextGaps = buildGaps(mergedCards);
+  const nextJourney = {
+    ...journey,
+    cards: mergedCards,
+    tree,
+    graph: merged.graph,
+    map: nextMap,
+    gaps: nextGaps
+  };
   return {
-    addedCards: mergedCards.filter(({ id }) => addedIds.has(id)),
+    status: "grown",
+    addedCards,
+    tree,
     cards: mergedCards,
     graph: merged.graph,
-    map: { ...journey.map, transitions: buildMapTransitions(mergedCards) },
-    gaps: buildGaps(mergedCards)
+    map: nextMap,
+    gaps: nextGaps,
+    journey: nextJourney
   };
 }
 
-async function verifyExperiencePlacement(outline, sources, assessments, cards, llm, signal) {
+async function verifyExperiencePlacement(outline, sources, assessments, cards, llm, signal, { step } = {}) {
   if (!cards.length) return assessments;
 
   const sourcesById = indexSourcesByCardId(sources);
-  const batch = cards.map(({ id, text, transition }) => {
+  const batch = cards.map(({ id, text, event, transition }) => {
     const source = sourcesById.get(id);
     return {
       id,
       title: source.title,
       quote: text,
+      ...(step ? { event: event?.quote ?? text } : {}),
       ...(transition ? { proposed_transition: transition } : {}),
       excerpt: source.excerpt.slice(0, 1800)
     };
   });
   const chunks = chunkList(batch, VERIFY_BATCH_SIZE);
+  const stepInstruction = step
+    ? "额外必查（确实走到过这一步）：输入里的 step 是当前深挖的起点（路牌名或前一个人的后来原话）。" +
+      "逐张核对卡片的 event 原话能否明确说明作者本人确实走到过 step 这一步；每条必须返回布尔字段 reached_step，" +
+      "只有 event 原话能明确说明本人走到过这一步时才填 true，不能说明或不确定一律填 false。"
+    : "";
   const reviews = await runBatches(chunks, (part) => llm.json(
     '独立复核知乎引文是否真正属于这两条路之一的亲身经历或一线从业实况。只返回通过核对的项目，示例 JSON ' +
-    '{"items":[{"id":"卡片id","path":"a","stage":1,"path_evidence":"原文连续片段","stage_evidence":"原文连续片段或null","transition":null}]}。' +
+    (step
+      ? '{"items":[{"id":"卡片id","path":"a","stage":1,"path_evidence":"原文连续片段","stage_evidence":"原文连续片段或null","transition":null,"reached_step":true}]}。'
+      : '{"items":[{"id":"卡片id","path":"a","stage":1,"path_evidence":"原文连续片段","stage_evidence":"原文连续片段或null","transition":null}]}。') +
     "逐条检查 quote 与 excerpt：正文（quote/excerpt）必须证明作者真实走过对应路线，或明确以一线从业者/当事人身份讲述自己在该行业或方向里的真实经历、工作体验、收入成长或取舍。" +
     "严格丢掉（不要放进 items）：媒体人物特稿或第三人称人物传记（如「1992年，某人毕业成为老师，他今年56岁…」）、" +
     "读者来信或网友投稿答疑专栏（如「XX老师：我去年毕业……——署名」「网友投稿/读者来信」）、" +
@@ -1568,8 +1870,9 @@ async function verifyExperiencePlacement(outline, sources, assessments, cards, l
     "时间阶段判断（严格 0-based）：0 是做决定那年/备考起步/刚入职入学不到 1 年，1 是第 1 到 2 年（如工作一两年、研一研二、博一博二、头两年），2 是第 3 到 4 年（如工作三四年、研三或毕业前后），3 是第 5 年以后；‘工作两年’归 1。绝不能用问题 title 或文章发布时间推算阶段。" +
     "若 excerpt 正文明确写了时间阶段（0..3），必须从同一条 excerpt 逐字复制 ≥3 字的连续片段作为 stage_evidence；" +
     "若作者确实是亲身经历或一线从业者，但 excerpt 压根没提具体年份或工龄，请诚实填 stage: 4、stage_evidence: null，绝不编造年份，也不要因此丢掉真实经历。" +
-    'transition 独立核对：只有当同一位作者亲身走过一条路后又转向另一条路，才返回 {from,to,summary,from_evidence,to_evidence,evidence}。from 与 to 为不同的 a/b，双端证据分别逐字复制自同一 excerpt；另有覆盖整个改道的 ≥12 字连续原话时可放在 evidence。缺少任一端证据则填 null。',
-    { paths: outline.paths, cards: part }, signal
+    'transition 独立核对：只有当同一位作者亲身走过一条路后又转向另一条路，才返回 {from,to,summary,from_evidence,to_evidence,evidence}。from 与 to 为不同的 a/b，双端证据分别逐字复制自同一 excerpt；另有覆盖整个改道的 ≥12 字连续原话时可放在 evidence。缺少任一端证据则填 null。' +
+    stepInstruction,
+    { paths: outline.paths, ...(step ? { step } : {}), cards: part }, signal
   ), signal);
 
   const reviewed = new Map();
@@ -1592,6 +1895,7 @@ async function verifyExperiencePlacement(outline, sources, assessments, cards, l
       matchVerifiedQuote(source.title, accepted.path_evidence, 3)
     );
     if (!hasPathEvidence) return { ...item, stage: null, transition: null };
+    if (step && accepted?.reached_step !== true) return { ...item, stage: null, transition: null };
 
     const rawStage = accepted.stage;
     let finalStage = UNDATED_STAGE;

@@ -114,76 +114,158 @@ test("GET /api/hot-crossroad 缓存入选结果与空结果 6 小时，过滤风
   assert.deepEqual([hotCalls, llmCalls], [2, 2]);
 });
 
-test("POST /api/journeys/:id/expand 累积深挖并隔离预置副本，守住单旅程和访客日限", async (t) => {
-  const outline = { title: "留在上海还是回县城？", paths: { a: { name: "留在上海" }, b: { name: "回县城" } } };
+test("POST /api/journeys/:id/expand 累积深挖并隔离预置副本，取消单旅程 3 次上限并守住访客日限", async (t) => {
+  const outline = {
+    title: "留在上海还是回县城？",
+    paths: { a: { name: "留在上海" }, b: { name: "回县城" } },
+    questions: [
+      { options: [{ label: "通勤远近", tag: "通勤" }, { label: "房租开销", tag: "房租" }, { label: "说不清", tag: null }] },
+      { options: [{ label: "工作节奏", tag: "节奏" }, { label: "说不清", tag: null }, { label: "再看看", tag: null }] }
+    ]
+  };
   const earlier = "我原先在县城跟着师傅做了多年工程项目。";
   const oldText = "我留在上海工作第二年搬到了市区，通勤开支却超过我刚入职时的预算，后来每月都重算一遍。";
+  const baseBEvent = "我回县城工作第二年租在单位对面，每天走路十分钟就能到办公室。";
+  const baseBLater = "后来我接手了县里的新项目，周末终于能陪家人。";
   const base = {
     id: "test",
-    ...assembleJourney(outline, normalizeSources([{ Url: "https://www.zhihu.com/answer/9901", Excerpt: earlier + oldText }]), [
+    ...assembleJourney(outline, normalizeSources([
+      { Url: "https://www.zhihu.com/answer/9901", Excerpt: earlier + oldText },
+      { Url: "https://www.zhihu.com/answer/9900", Excerpt: baseBEvent + baseBLater }
+    ]), [
       { key: "answer:9901", is_first_person: true, path: "a", stage: 1, quote: oldText,
-        transition: { from: "b", to: "a", summary: "从县城搬到上海工作", from_evidence: earlier, to_evidence: oldText } }
-    ])
+        transition: { from: "b", to: "a", summary: "从县城搬到上海工作", from_evidence: earlier, to_evidence: oldText } },
+      { key: "answer:9900", is_first_person: true, path: "b", stage: 1, quote: baseBEvent + baseBLater,
+        event: { quote: baseBEvent }, later: { quote: baseBLater } }
+    ], {}, ["通勤"])
   };
+  const bPin = base.tree.pins.find((pin) => pin.path === "b");
+  assert.ok(bPin);
   const snapshotBefore = structuredClone(base);
   assert.equal(snapshotBefore.map.transitions[0]?.from_evidence, earlier);
-  const stories = ["折叠车", "合租", "调岗"].map((label, index) => ({
-    label, Url: `https://www.zhihu.com/answer/${9902 + index}`, AuthorName: "县城工程师",
-    Excerpt: `我回县城工作的第二年开始考虑${label}，每天从家到单位只要十分钟，终于能在晚饭前到家。`
-  }));
+  const stories = ["折叠车", "合租", "调岗", "午休"].map((label, index) => {
+    const event = `我回县城工作的第二年开始考虑${label}，每天从家到单位只要十分钟，通勤轻松了不少。`;
+    const later = `后来我把${label}的经验也分享给了新来的同事。`;
+    return {
+      label,
+      event,
+      later,
+      Url: `https://www.zhihu.com/answer/${9902 + index}`,
+      AuthorName: "县城工程师",
+      Excerpt: event + later
+    };
+  });
   let searchCalls = 0;
-  const zhihu = { ready: true, async search(query, signal) {
-    searchCalls++;
-    assert.ok(signal instanceof AbortSignal);
-    return stories.filter(({ label }) => query.includes(label));
-  } };
-  const llm = { ready: true, async json(_, { sources, focus }) {
-    assert.equal(focus.path, "b");
-    return { items: sources.map(({ key, excerpt }) => ({ key, quote: excerpt, is_first_person: true, path: "b", stage: 1 })) };
-  } };
+  const zhihu = {
+    ready: true,
+    async search(query, signal) {
+      searchCalls++;
+      assert.ok(signal instanceof AbortSignal);
+      return stories.filter(({ label }) => query.includes(label));
+    }
+  };
+  const llm = {
+    ready: true,
+    async json(instructions, input) {
+      if (input.sources) {
+        assert.equal(input.focus.path, "b");
+        return {
+          items: input.sources.map(({ key, excerpt }) => {
+            const story = stories.find((item) => item.Url.endsWith("/" + key.split(":")[1]));
+            return {
+              key,
+              quote: excerpt,
+              event: { quote: story?.event ?? excerpt },
+              later: story ? { quote: story.later } : null,
+              concerns: story ? [{ key: "通勤", quote: story.event }] : [],
+              is_first_person: true,
+              path: "b",
+              stage: 1
+            };
+          })
+        };
+      }
+      if (instructions.startsWith("独立复核")) {
+        return {
+          items: input.cards.map(({ id }) => ({
+            id, path: "b", stage: 1, path_evidence: "回县城工作的第二年", stage_evidence: "第二年开始", reached_step: true
+          }))
+        };
+      }
+      if (instructions.startsWith("你是独立的内容复核员")) {
+        return { items: input.items.map(({ id }) => ({ id, verdict: "supported" })) };
+      }
+      if (input.events) return { groups: [] };
+      return {};
+    }
+  };
   const server = await startServer({
-    zhihu, llm, trustProxy: true, expandLimit: 3,
+    zhihu, llm, trustProxy: true, expandLimit: 4,
     snapshots: { prepared: new Map([["test", base], ["second", { ...base, id: "second" }]]), opening: null }
   });
   t.after(server.close);
   const visitorA = "192.0.2.1";
   const visitorB = "192.0.2.2";
-  const post = (owner, label, id = "test", origin = server.baseUrl) => fetch(server.baseUrl + `/api/journeys/${id}/expand`, {
+  const postPayload = (owner, payload, id = "test", origin = server.baseUrl) => fetch(server.baseUrl + `/api/journeys/${id}/expand`, {
     method: "POST",
     headers: { Origin: origin, "Content-Type": "application/json", "X-Forwarded-For": owner },
-    body: JSON.stringify({ targetType: "path", targetId: "b", path: "b", queryHint: label })
+    body: JSON.stringify(payload)
   });
+  const postPin = (owner, label, id = "test", origin = server.baseUrl) =>
+    postPayload(owner, { from: { type: "pin", pinId: bPin.id }, hint: `原问${label}` }, id, origin);
   const get = async (owner) => (await fetch(server.baseUrl + "/api/journeys/test", {
     headers: { "X-Forwarded-For": owner }
   })).json();
-  assert.equal((await post(visitorA, stories[0].label, "test", "https://wrong.example")).status, 403);
-  assert.equal((await post(visitorA, stories[0].label, "missing")).status, 404);
+
+  assert.equal((await postPin(visitorA, stories[0].label, "test", "https://wrong.example")).status, 403);
+  assert.equal((await postPin(visitorA, stories[0].label, "missing")).status, 404);
+  // 旧参数与非法 from 返回 400 INVALID_INPUT，高风险 hint 返回 422，均不扣次数
+  for (const badPayload of [
+    { targetType: "path", targetId: "b" },
+    { from: { type: "pin", pinId: "pin-missing" } },
+    { from: { type: "later", cardId: "answer-missing" } },
+    { from: { type: "later", cardId: "answer-9901" } }
+  ]) {
+    const badRes = await postPayload(visitorA, badPayload);
+    assert.equal(badRes.status, 400);
+    assert.equal((await badRes.json()).error.code, "INVALID_INPUT");
+  }
+  const riskyRes = await postPayload(visitorA, { from: { type: "pin", pinId: bPin.id }, hint: "基金亏了要不要割肉清仓" });
+  assert.equal(riskyRes.status, 422);
+  assert.equal((await riskyRes.json()).error.code, "TOPIC_BOUNDARY");
+  assert.equal(searchCalls, 0);
+
+  // 同一旅程连续深挖 4 次都成功（取消旧单旅程 3 次上限），只受访客日限 expandLimit=4 约束
   for (const [index, story] of stories.entries()) {
-    const response = await post(visitorA, story.label);
+    const response = await postPin(visitorA, story.label);
     assert.equal(response.status, 200);
     const result = await response.json();
+    assert.equal(result.status, "grown");
+    assert.equal(JSON.stringify(result).includes("原问"), false, "hint 不应出现在返回中");
     assert.deepEqual(result.addedCards.map(({ id, text }) => [id, text]), [[`answer-${9902 + index}`, story.Excerpt]]);
-    assert.equal(result.remainingExpands, 2 - index);
-    assert.ok(Array.isArray(result.graph.edges));
-    assert.ok(Array.isArray(result.map.transitions));
-    assert.deepEqual(result.map.transitions, snapshotBefore.map.transitions);
-    assert.ok(!result.gaps.some(({ path, stage }) => path === "b" && stage === 1));
+    assert.deepEqual(result.addedCards[0].event, { quote: story.event });
+    assert.deepEqual(result.addedCards[0].later, { quote: story.later });
+    assert.deepEqual(result.addedCards[0].concerns, [{ key: "通勤", quote: story.event }]);
+    assert.equal(result.remainingToday, 3 - index);
+    assert.equal(result.tree.pins.find((pin) => pin.id === bPin.id).cardIds.length, 2 + index);
   }
-  assert.deepEqual((await get(visitorA)).cards.map(({ id }) => id), ["answer-9901", "answer-9902", "answer-9903", "answer-9904"]);
+  assert.deepEqual((await get(visitorA)).cards.map(({ id }) => id), ["answer-9901", "answer-9900", "answer-9902", "answer-9903", "answer-9904", "answer-9905"]);
   assert.deepEqual((await get(visitorB)).cards, JSON.parse(JSON.stringify(snapshotBefore.cards)));
   assert.deepEqual(base, snapshotBefore);
-  const fourth = await post(visitorA, stories[2].label);
-  assert.equal(fourth.status, 429);
-  assert.equal((await fourth.json()).error.code, "EXPAND_LIMIT");
-  const otherJourney = await post(visitorA, stories[0].label, "second");
+
+  // 第 5 次超出访客每日上限 -> 429 VISITOR_LIMIT（同旅程和另一旅程均拦截）
+  const fifth = await postPin(visitorA, stories[0].label);
+  assert.equal(fifth.status, 429);
+  assert.equal((await fifth.json()).error.code, "VISITOR_LIMIT");
+  const otherJourney = await postPin(visitorA, stories[0].label, "second");
   assert.equal(otherJourney.status, 429);
   assert.equal((await otherJourney.json()).error.code, "VISITOR_LIMIT");
-  assert.equal(searchCalls, 6);
+  assert.equal(searchCalls, 8);
 
-  const concurrent = await Promise.all(stories.slice(0, 2).map(({ label }) => post(visitorB, label)));
+  const concurrent = await Promise.all(stories.slice(0, 2).map(({ label }) => postPin(visitorB, label)));
   assert.deepEqual(concurrent.map(({ status }) => status), [200, 200]);
   for (const response of concurrent) await response.json();
-  assert.deepEqual((await get(visitorB)).cards.map(({ id }) => id).sort(), ["answer-9901", "answer-9902", "answer-9903"]);
+  assert.deepEqual((await get(visitorB)).cards.map(({ id }) => id).sort(), ["answer-9900", "answer-9901", "answer-9902", "answer-9903"]);
   assert.deepEqual(base, snapshotBefore);
 });
 
@@ -1347,6 +1429,10 @@ describe("智能问路升级契约：含糊问题温柔引导、refilling 进度
             })
           };
         }
+        if (instructions.startsWith("你是独立的内容复核员")) {
+          return { items: input.items.map(({ id }) => ({ id, verdict: "supported" })) };
+        }
+        if (input.events) return { groups: [] };
         return {
           stages: [
             { id: 4, narration: "有两位在职从业者谈到了各自平稳的日常节奏。", from: ["answer-502", "answer-503"] }
@@ -2450,13 +2536,18 @@ describe("POST /api/chat/stream SSE 流式对话与 GET /api/journeys/:id 刷新
         }
         if (instructions.startsWith("独立复核")) {
           return {
-            items: [{
-              id: "answer-202", path: "a", stage: 1,
-              path_evidence: "硕士毕业后我最终选择了读博",
-              stage_evidence: "第二年熬过了反复被拒稿"
-            }]
+            items: input.cards.map(({ id }) => ({
+              id, path: "a", stage: 1,
+              path_evidence: id === "answer-203" ? "留下读博" : "硕士毕业后我最终选择了读博",
+              stage_evidence: id === "answer-203" ? "第二年才开始" : "第二年熬过了反复被拒稿",
+              ...(input.step ? { reached_step: true } : {})
+            }))
           };
         }
+        if (instructions.startsWith("你是独立的内容复核员")) {
+          return { items: input.items.map(({ id }) => ({ id, verdict: "supported" })) };
+        }
+        if (input.events) return { groups: [] };
         return {
           stages: [{ id: 1, narration: "有过来人在读博第二年熬过了反复拒稿的阶段。", from: ["answer-202"] }],
           map: { a: [{ text: "提前做好投稿周期的心理准备。", from: ["answer-202"] }], b: [], regrets: [] }
@@ -2509,7 +2600,7 @@ describe("POST /api/chat/stream SSE 流式对话与 GET /api/journeys/:id 刷新
       const postExpand = (headers) => fetch(`${srv.baseUrl}/api/journeys/${id}/expand`, {
         method: "POST",
         headers: { "Content-Type": "application/json", ...headers },
-        body: JSON.stringify({ targetType: "path", targetId: "a" })
+        body: JSON.stringify({ from: { type: "pin", pinId: refreshed.tree.pins[0].id } })
       });
       const otherExpand = await postExpand(visitorB);
       assert.equal(otherExpand.status, 404);
@@ -2517,11 +2608,16 @@ describe("POST /api/chat/stream SSE 流式对话与 GET /api/journeys/:id 刷新
       const ownExpand = await postExpand(visitorA);
       assert.equal(ownExpand.status, 200);
       const expanded = await ownExpand.json();
+      assert.equal(expanded.status, "grown");
       assert.deepEqual(expanded.addedCards.map(({ id, text }) => [id, text]), [["answer-203", expansionQuote]]);
-      assert.equal(expanded.remainingExpands, 2);
+      assert.deepEqual(expanded.addedCards[0].event, { quote: expansionQuote });
+      assert.equal(expanded.addedCards[0].later, null);
+      assert.deepEqual(expanded.addedCards[0].concerns, []);
+      assert.equal(expanded.remainingToday, 19);
+      assert.deepEqual(expanded.tree.pins[0].cardIds, ["answer-202", "answer-203"]);
       const current = await (await fetch(`${srv.baseUrl}/api/journeys/${id}`, { headers: visitorA })).json();
       assert.deepEqual(current.cards.map(({ id }) => id), ["answer-202", "answer-203"]);
-      assert.deepEqual(current.graph, expanded.graph);
+      assert.deepEqual(current.tree, expanded.tree);
     } finally {
       await srv.close();
     }
@@ -3118,5 +3214,717 @@ describe("Wave 2 生产加固：/healthz、预置首轮 LRU 缓存、直答缓�
     } finally {
       await srv.close();
     }
+  });
+});
+
+describe("BE-3 验收：新深挖接口、并发排队与圆桌/带路 SSE 路由", () => {
+  function parseDataOnlySse(rawText) {
+    const comments = [];
+    const events = [];
+    for (const block of rawText.split(/\r?\n\r?\n/)) {
+      if (!block.trim()) continue;
+      const dataLines = [];
+      for (const line of block.split(/\r?\n/)) {
+        assert.equal(line.startsWith("event:"), false, `SSE 不应输出 event: 行，收到: ${line}`);
+        if (line.startsWith(":")) comments.push(line.slice(1).trim());
+        else if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
+      }
+      if (dataLines.length) events.push(JSON.parse(dataLines.join("\n")));
+    }
+    return { comments, events };
+  }
+
+  function buildRichJourney(id) {
+    const outline = {
+      title: "读博，还是去工作？",
+      paths: { a: { name: "读博" }, b: { name: "去工作" } },
+      questions: [
+        { options: [{ label: "看重收入", tag: "收入" }, { label: "看重导师", tag: "导师" }, { label: "说不清", tag: null }] },
+        { options: [{ label: "工作节奏", tag: "节奏" }, { label: "说不清", tag: null }, { label: "再看看", tag: null }] }
+      ]
+    };
+    const e1 = "我读博第二年课题方向卡了很久，每周组会都压力很大。";
+    const l1 = "后来换了实验路线才发出了第一篇论文。";
+    const e2 = "我读博第四年顺利拿到毕业要求，后来进了高校教书，生活节奏稳定。";
+    const e3 = "我硕士毕业直接进了企业做研发，第一年收入就能自己承担房租和生活开销。";
+    const l3 = "后来转到核心项目组，工作内容越来越有成就感。";
+    const f4 = "我当初进课题组读博一年，发现自己并不享受枯燥的理论推导。";
+    const t4 = "后来办了退学去企业做算法开发，现在按点下班心态轻松多了。";
+    const sources = normalizeSources([
+      { Url: "https://www.zhihu.com/answer/701", AuthorName: "陈明", ContentText: e1 + l1, EditTime: Date.parse("2024-05-01T00:00:00Z") / 1000, VoteUpCount: 40 },
+      { Url: "https://www.zhihu.com/answer/702", AuthorName: "周航", ContentText: e2, EditTime: Date.parse("2023-05-01T00:00:00Z") / 1000, VoteUpCount: 30 },
+      { Url: "https://www.zhihu.com/answer/703", AuthorName: "赵远", ContentText: e3 + l3, EditTime: Date.parse("2024-06-01T00:00:00Z") / 1000, VoteUpCount: 50 },
+      { Url: "https://www.zhihu.com/answer/704", AuthorName: "孙平", ContentText: f4 + t4, EditTime: Date.parse("2025-02-01T00:00:00Z") / 1000, VoteUpCount: 60 }
+    ]);
+    const assessments = [
+      { key: "answer:701", is_first_person: true, path: "a", stage: 1, quote: e1 + l1, event: { quote: e1 }, later: { quote: l1 }, concerns: [{ key: "导师", quote: e1 }], tags: ["导师"] },
+      { key: "answer:702", is_first_person: true, path: "a", stage: 2, quote: e2, event: { quote: e2 }, later: null, tags: ["节奏"] },
+      { key: "answer:703", is_first_person: true, path: "b", stage: 1, quote: e3 + l3, event: { quote: e3 }, later: { quote: l3 }, concerns: [{ key: "收入", quote: e3 }], tags: ["收入"] },
+      {
+        key: "answer:704", is_first_person: true, path: "b", stage: 2, quote: f4 + t4, event: { quote: f4 + t4 }, later: null, tags: ["节奏"],
+        transition: { from: "a", to: "b", summary: "读博一年后退学去企业做算法", from_evidence: f4, to_evidence: t4 }
+      }
+    ];
+    return { id, ...assembleJourney(outline, sources, assessments, {}, ["导师", "收入", "节奏"]) };
+  }
+
+  test("POST /api/journeys/:id/expand 支持 pin 与 later 两种 from 的 grown 和 none，later 返回 none 后 GET 携带 laterSearch: none", async (t) => {
+    const base = buildRichJourney("expand-types");
+    const pinA = base.tree.pins.find((pin) => pin.path === "a" && pin.cardIds.includes("answer-701"));
+    assert.ok(pinA);
+
+    const e803 = "我读博第二年课题组换了新方向，每周都要和导师核对实验进度。";
+    const l803 = "后来我把新方向的论文投中了，整个人松了一口气。";
+    const e804 = "我换了实验路线之后重新搭建测试平台，熬过半年才做出有效数据。";
+    const l804 = "后来按时毕业去了研究所继续做应用研发。";
+    const e805 = "我转到核心项目组后带起一个小模块，第二年涨薪幅度很可观。";
+    const l805 = "后来开始独立负责跨部门需求推进。";
+
+    let mode = "pin-grown";
+    const zhihu = {
+      ready: true,
+      search: async () => {
+        if (mode === "pin-grown") return [{ Url: "https://www.zhihu.com/answer/803", AuthorName: "林川", ContentText: e803 + l803 }];
+        if (mode === "later-grown") return [{ Url: "https://www.zhihu.com/answer/804", AuthorName: "许宁", ContentText: e804 + l804 }];
+        if (mode === "later-recover") return [{ Url: "https://www.zhihu.com/answer/805", AuthorName: "顾明", ContentText: e805 + l805 }];
+        return [];
+      }
+    };
+    const llm = {
+      ready: true,
+      json: async (instructions, input) => {
+        if (input.sources) {
+          return {
+            items: input.sources.map(({ key, excerpt }) => {
+              if (key === "answer:803") {
+                return { key, is_first_person: true, path: "a", stage: 1, quote: excerpt, event: { quote: e803 }, later: { quote: l803 }, concerns: [{ key: "导师", quote: e803 }] };
+              }
+              if (key === "answer:804") {
+                return { key, is_first_person: true, path: "a", stage: 2, quote: excerpt, event: { quote: e804 }, later: { quote: l804 }, concerns: [] };
+              }
+              return { key, is_first_person: true, path: "b", stage: 2, quote: excerpt, event: { quote: e805 }, later: { quote: l805 }, concerns: [{ key: "收入", quote: e805 }] };
+            })
+          };
+        }
+        if (instructions.startsWith("独立复核")) {
+          return {
+            items: input.cards.map(({ id }) => {
+              if (id === "answer-803") return { id, path: "a", stage: 1, path_evidence: "读博第二年", stage_evidence: "第二年", reached_step: true };
+              if (id === "answer-804") return { id, path: "a", stage: 2, path_evidence: "换了实验路线", stage_evidence: "熬过半年", reached_step: true };
+              return { id, path: "b", stage: 2, path_evidence: "转到核心项目组", stage_evidence: "第二年", reached_step: true };
+            })
+          };
+        }
+        if (instructions.startsWith("你是独立的内容复核员")) {
+          return { items: input.items.map(({ id }) => ({ id, verdict: "supported" })) };
+        }
+        if (input.events) {
+          return { groups: [{ label: input.path === "a" ? "换实验路线" : "进核心组", cardIds: input.events.map(({ id }) => id) }] };
+        }
+        return {};
+      }
+    };
+
+    const server = await startServer({
+      zhihu, llm, trustProxy: true,
+      snapshots: { prepared: new Map([["expand-types", base]]), opening: null }
+    });
+    t.after(server.close);
+    const visitorA = "198.51.100.71";
+    const visitorB = "198.51.100.72";
+    const postExpand = (owner, payload) => fetch(`${server.baseUrl}/api/journeys/expand-types/expand`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Forwarded-For": owner },
+      body: JSON.stringify(payload)
+    });
+    const getJourney = async (owner) => (await fetch(`${server.baseUrl}/api/journeys/expand-types`, {
+      headers: { "X-Forwarded-For": owner }
+    })).json();
+
+    // 1. pin -> grown
+    mode = "pin-grown";
+    const rPinGrown = await (await postExpand(visitorA, { from: { type: "pin", pinId: pinA.id } })).json();
+    assert.equal(rPinGrown.status, "grown");
+    assert.equal(rPinGrown.remainingToday, 19);
+    assert.deepEqual(rPinGrown.addedCards.map(({ id }) => id), ["answer-803"]);
+    assert.deepEqual(rPinGrown.addedCards[0].event, { quote: e803 });
+    assert.deepEqual(rPinGrown.addedCards[0].later, { quote: l803 });
+    assert.deepEqual(rPinGrown.addedCards[0].concerns, [{ key: "导师", quote: e803 }]);
+    assert.deepEqual(rPinGrown.tree.pins.find((p) => p.id === pinA.id).cardIds, ["answer-701", "answer-803"]);
+
+    // 2. pin -> none
+    mode = "pin-none";
+    const rPinNone = await (await postExpand(visitorA, { from: { type: "pin", pinId: pinA.id } })).json();
+    assert.equal(rPinNone.status, "none");
+    assert.deepEqual(rPinNone.addedCards, []);
+    assert.deepEqual(rPinNone.tree, rPinGrown.tree);
+    assert.equal(rPinNone.remainingToday, 18);
+
+    // 3. later -> grown
+    mode = "later-grown";
+    const rLaterGrown = await (await postExpand(visitorA, { from: { type: "later", cardId: "answer-701" } })).json();
+    assert.equal(rLaterGrown.status, "grown");
+    assert.equal(rLaterGrown.remainingToday, 17);
+    assert.deepEqual(rLaterGrown.addedCards.map(({ id }) => id), ["answer-804"]);
+    const childPinA = rLaterGrown.tree.pins.find((p) => p.parent.type === "later" && p.parent.cardId === "answer-701");
+    assert.ok(childPinA);
+    assert.equal(childPinA.label, "换实验路线");
+    assert.equal(childPinA.origin, "live");
+    assert.deepEqual(childPinA.cardIds, ["answer-804"]);
+
+    // 4. later -> none，GET 到该卡必须带 laterSearch: "none"（且不污染其他访客）
+    mode = "later-none";
+    const rLaterNone = await (await postExpand(visitorA, { from: { type: "later", cardId: "answer-703" } })).json();
+    assert.equal(rLaterNone.status, "none");
+    assert.deepEqual(rLaterNone.addedCards, []);
+    assert.deepEqual(rLaterNone.tree, rLaterGrown.tree);
+    assert.equal(rLaterNone.remainingToday, 16);
+
+    const fetchedA = await getJourney(visitorA);
+    assert.equal(fetchedA.cards.find((c) => c.id === "answer-703").laterSearch, "none");
+    assert.deepEqual(fetchedA.tree, rLaterGrown.tree);
+    const fetchedB = await getJourney(visitorB);
+    assert.equal(fetchedB.cards.find((c) => c.id === "answer-703").laterSearch, undefined);
+
+    // 5. 同一 later 之后若再挖到新卡，清除旧的 laterSearch: "none"
+    mode = "later-recover";
+    const rLaterRecover = await (await postExpand(visitorA, { from: { type: "later", cardId: "answer-703" } })).json();
+    assert.equal(rLaterRecover.status, "grown");
+    const fetchedAfterRecover = await getJourney(visitorA);
+    assert.equal(fetchedAfterRecover.cards.find((c) => c.id === "answer-703").laterSearch, undefined);
+    assert.ok(fetchedAfterRecover.tree.pins.some((p) => p.parent.type === "later" && p.parent.cardId === "answer-703"));
+  });
+
+  test("POST /api/journeys/:id/expand 同一旅程并发两次 later 深挖排队落树且图钉编号不撞", async (t) => {
+    const outline = { title: "读博，还是去工作？", paths: { a: { name: "读博" }, b: { name: "去工作" } } };
+    const e1 = "我读博第一年课题进展缓慢，每天都很焦虑。";
+    const l1 = "后来我换了新导师，实验节奏终于稳了下来。";
+    const e2 = "我读博第二年感觉组内交流太少，方向有些受限。";
+    const l2 = "后来我申请了联合培养，认识了同方向的新同行。";
+    const eb = "我硕士毕业直接去企业工作，第一年收入还算稳定。";
+    const base = {
+      id: "expand-concurrent",
+      ...assembleJourney(outline, normalizeSources([
+        { Url: "https://www.zhihu.com/answer/811", AuthorName: "甲", ContentText: e1 + l1 },
+        { Url: "https://www.zhihu.com/answer/812", AuthorName: "乙", ContentText: e2 + l2 },
+        { Url: "https://www.zhihu.com/answer/813", AuthorName: "丙", ContentText: eb }
+      ]), [
+        { key: "answer:811", is_first_person: true, path: "a", stage: 1, quote: e1 + l1, event: { quote: e1 }, later: { quote: l1 } },
+        { key: "answer:812", is_first_person: true, path: "a", stage: 1, quote: e2 + l2, event: { quote: e2 }, later: { quote: l2 } },
+        { key: "answer:813", is_first_person: true, path: "b", stage: 1, quote: eb, event: { quote: eb }, later: null }
+      ])
+    };
+    const childText1 = "我换了新导师之后第三年顺利发了两篇核心论文，心态完全不一样了。";
+    const childText2 = "我申请联合培养出去一年，回来后直接把毕业论文最难的一章做通了。";
+
+    const zhihu = {
+      ready: true,
+      search: async (query) => {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        if (query.includes("换了新导师")) return [{ Url: "https://www.zhihu.com/answer/821", AuthorName: "丁", ContentText: childText1 }];
+        if (query.includes("联合培养")) return [{ Url: "https://www.zhihu.com/answer/822", AuthorName: "戊", ContentText: childText2 }];
+        return [];
+      }
+    };
+    const llm = {
+      ready: true,
+      json: async (instructions, input) => {
+        if (input.sources) {
+          return {
+            items: input.sources.map(({ key, excerpt }) => ({
+              key, is_first_person: true, path: "a", stage: 2, quote: excerpt, event: { quote: excerpt }
+            }))
+          };
+        }
+        if (instructions.startsWith("独立复核")) {
+          return {
+            items: input.cards.map(({ id }) => ({
+              id, path: "a", stage: 2,
+              path_evidence: id === "answer-821" ? "换了新导师" : "申请联合培养",
+              stage_evidence: id === "answer-821" ? "第三年" : "出去一年",
+              reached_step: true
+            }))
+          };
+        }
+        if (input.events) {
+          const cid = input.events[0]?.id;
+          return { groups: [{ label: cid === "answer-821" ? "换导师后" : "联合培养", cardIds: [cid] }] };
+        }
+        return {};
+      }
+    };
+
+    const server = await startServer({
+      zhihu, llm, trustProxy: true,
+      snapshots: { prepared: new Map([["expand-concurrent", base]]), opening: null }
+    });
+    t.after(server.close);
+    const headers = { "Content-Type": "application/json", "X-Forwarded-For": "198.51.100.75" };
+    const [res1, res2] = await Promise.all([
+      fetch(`${server.baseUrl}/api/journeys/expand-concurrent/expand`, {
+        method: "POST", headers, body: JSON.stringify({ from: { type: "later", cardId: "answer-811" } })
+      }),
+      fetch(`${server.baseUrl}/api/journeys/expand-concurrent/expand`, {
+        method: "POST", headers, body: JSON.stringify({ from: { type: "later", cardId: "answer-812" } })
+      })
+    ]);
+    assert.equal(res1.status, 200);
+    assert.equal(res2.status, 200);
+    const body1 = await res1.json();
+    const body2 = await res2.json();
+    assert.equal(body1.status, "grown");
+    assert.equal(body2.status, "grown");
+
+    const latest = await (await fetch(`${server.baseUrl}/api/journeys/expand-concurrent`, {
+      headers: { "X-Forwarded-For": "198.51.100.75" }
+    })).json();
+    const allPinIds = latest.tree.pins.map(({ id }) => id);
+    assert.equal(new Set(allPinIds).size, allPinIds.length, "并发深挖后所有图钉编号不得重复");
+    const aPinIds = latest.tree.pins.filter((p) => p.path === "a").map(({ id }) => id);
+    assert.deepEqual(aPinIds, ["pin-a-1", "pin-a-2", "pin-a-3"]);
+    assert.ok(latest.tree.pins.some((p) => p.parent.type === "later" && p.parent.cardId === "answer-811" && p.cardIds.includes("answer-821")));
+    assert.ok(latest.tree.pins.some((p) => p.parent.type === "later" && p.parent.cardId === "answer-812" && p.cardIds.includes("answer-822")));
+  });
+
+  test("POST /api/debate 完整跑通圆桌 SSE（接真 guardAi，仅 data: 行，含心跳）", async (t) => {
+    const base = buildRichJourney("debate-ok");
+    let guardBatches = 0;
+    const llm = {
+      ready: true,
+      json: async (instructions, input) => {
+        if (instructions.startsWith("你是独立的内容复核员")) {
+          guardBatches++;
+          return { items: input.items.map(({ id }) => ({ id, verdict: "supported" })) };
+        }
+        if (input.path === "a" && !input.questionsForMe) {
+          await new Promise((resolve) => setTimeout(resolve, 45));
+          return {
+            points: [
+              { text: "读博前期虽然会遇到课题卡顿，但调整方向后依然有机会发出论文并走向高校岗位。", refs: ["answer-701", "answer-702"] },
+              { text: "大多数人读博都能顺利拿到稳定高校教职。", refs: ["answer-702"] }
+            ]
+          };
+        }
+        if (input.path === "b" && !input.questionsForMe) {
+          return {
+            points: [
+              { text: "直接去企业做研发能较早自己承担房租和生活开销，也有机会进核心项目组。", refs: ["answer-703"] }
+            ]
+          };
+        }
+        if (instructions.includes("挑毛病")) {
+          return {
+            points: [
+              { to: "a", text: "孙平当初读博后还是退学去了企业，怎么看方向不契合的风险？", refs: ["answer-704"] },
+              { to: "b", text: "如果看重高校稳定节奏，赵远的研发路径会不会错过长期教职机会？", refs: ["answer-703"] }
+            ]
+          };
+        }
+        if (input.path === "a" && input.questionsForMe) {
+          return {
+            points: [
+              { text: "孙平在尝试后选择退学转行，说明发现不契合时仍能及时止损。", refs: ["answer-704"] }
+            ]
+          };
+        }
+        if (input.path === "b" && input.questionsForMe) {
+          return {
+            points: [
+              { text: "赵远的经历重点在更早独立承担开销和项目历练，适合看重短期回报的人。", refs: ["answer-703"] }
+            ]
+          };
+        }
+        return {
+          lean: "b",
+          because: "提问者更在意尽早经济独立，企业研发路径能更快覆盖日常开销",
+          refs: ["answer-703", "answer-704"],
+          reasons: [
+            { text: "赵远进企业后较早自己承担房租和生活开销，减轻了经济压力。", refs: ["answer-703"] },
+            { text: "孙平退学后转向算法开发，按点下班后心态明显轻松。", refs: ["answer-704"] }
+          ],
+          flipIf: "如果家里能支持长期读书且明确想进高校教书，读博会更值得。",
+          checkFirst: "先找目标课题组的师兄打听组会频率和毕业论文要求。"
+        };
+      }
+    };
+
+    const server = await startServer({
+      zhihu: { ready: false }, llm, aiSseHeartbeatMs: 20,
+      snapshots: { prepared: new Map([["debate-ok", base]]), opening: null }
+    });
+    t.after(server.close);
+
+    const res = await fetch(`${server.baseUrl}/api/debate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        journeyId: "debate-ok",
+        doubt: "担心读博周期太长，也怕直接去工作后劲不足",
+        profile: { situation: "研二材料专业，想尽快经济独立", concernsOn: ["收入", "导师"] }
+      })
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("content-type"), "text/event-stream; charset=utf-8");
+    assert.equal(res.headers.get("cache-control"), "no-cache, no-transform");
+    const { comments, events } = parseDataOnlySse(await res.text());
+    assert.ok(comments.includes("connected"));
+    assert.ok(comments.includes("heartbeat"), "长流应输出 : heartbeat 心跳");
+
+    const openA = events.find((e) => e.type === "turn" && e.speaker === "a" && e.phase === "open");
+    const openB = events.find((e) => e.type === "turn" && e.speaker === "b" && e.phase === "open");
+    const askC = events.find((e) => e.type === "turn" && e.speaker === "c" && e.phase === "ask");
+    const replyA = events.find((e) => e.type === "turn" && e.speaker === "a" && e.phase === "reply");
+    const replyB = events.find((e) => e.type === "turn" && e.speaker === "b" && e.phase === "reply");
+    const verdict = events.find((e) => e.type === "verdict");
+    assert.equal(openA?.points.length, 1, "含统计口吻「大多数人」的论点必须被真实 guardAi 过滤");
+    assert.equal(openB?.points.length, 1);
+    assert.equal(askC?.points.length, 2);
+    assert.equal(replyA?.points.length, 1);
+    assert.equal(replyB?.points.length, 1);
+    assert.equal(verdict?.lean, "b");
+    assert.equal(verdict?.aiLabeled, true);
+    assert.match(verdict?.sentence ?? "", /^按你说的情况，看山更倾向去工作这条路/);
+    assert.equal(verdict?.reasons.length, 2);
+    assert.deepEqual(events.at(-1), { type: "done" });
+    assert.equal(guardBatches, 4);
+  });
+
+  test("POST /api/debate 前置 404/400/429 返回 JSON 且零扣次数，断开中止与总超时发 unavailable+done", async (t) => {
+    const base = buildRichJourney("debate-err");
+    let debateLlmCalls = 0;
+    let serverSignal = null;
+    let resolveAborted;
+    let abortedPromise = new Promise((resolve) => { resolveAborted = resolve; });
+
+    const quoteLive = "硕士毕业后我最终选择了读博，第二年熬过了反复被拒稿的阶段，第三年终于发出了第一篇论文。";
+    const zhihu = {
+      ready: true,
+      quotaExhausted: false,
+      search: async () => [{ Url: "https://www.zhihu.com/answer/799", AuthorName: "实时知友", ContentText: quoteLive }],
+      recommend: async () => []
+    };
+    const llm = {
+      ready: true,
+      json: async (instructions, input, signal) => {
+        if (input.situation) {
+          return {
+            risk: "none", title: "读博还是工作", paths: { a: { name: "读博" }, b: { name: "工作" } },
+            queries: { a: ["读博 经历"], b: ["工作 经历"] },
+            questions: [
+              { ask: "问题一？", options: [{ label: "一", tag: "一" }, { label: "二", tag: "二" }, { label: "三", tag: null }] },
+              { ask: "问题二？", options: [{ label: "一", tag: "一" }, { label: "二", tag: "二" }, { label: "三", tag: null }] }
+            ]
+          };
+        }
+        if (input.sources) return { items: input.sources.map(({ key, excerpt }) => ({ key, is_first_person: true, path: "a", stage: 1, quote: excerpt })) };
+        if (instructions.startsWith("独立复核")) return { items: [{ id: "answer-799", path: "a", stage: 1, path_evidence: "选择了读博", stage_evidence: "第二年" }] };
+        if (input.events) return { groups: [] };
+        if (input.stageMap) return { stages: [], map: { a: [], b: [], regrets: [] } };
+
+        debateLlmCalls++;
+        serverSignal = signal;
+        return await new Promise((_resolve, reject) => {
+          const onAbort = () => {
+            resolveAborted(true);
+            reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+          };
+          if (signal.aborted) return onAbort();
+          signal.addEventListener("abort", onAbort, { once: true });
+        });
+      }
+    };
+
+    const server = await startServer({
+      zhihu, llm, trustProxy: true, debateLimit: 2, debateTimeoutMs: 250,
+      snapshots: { prepared: new Map([["debate-err", base]]), opening: null }
+    });
+    t.after(server.close);
+    const visitorA = { "Content-Type": "application/json", "X-Forwarded-For": "198.51.100.81" };
+    const visitorB = { "Content-Type": "application/json", "X-Forwarded-For": "198.51.100.82" };
+
+    // 先由 visitorB 建一条实时旅程，用于验证跨访客 404
+    const outline = await (await fetch(`${server.baseUrl}/api/understand`, {
+      method: "POST", headers: visitorB, body: JSON.stringify({ situation: "我研二，纠结读博还是工作" })
+    })).json();
+    const { id: liveId } = await (await fetch(`${server.baseUrl}/api/journeys`, {
+      method: "POST", headers: visitorB, body: JSON.stringify({ outlineId: outline.id, tags: [] })
+    })).json();
+    await (await fetch(`${server.baseUrl}/api/journeys/${liveId}/progress`, { headers: { "X-Forwarded-For": "198.51.100.82" } })).text();
+
+    // 1. 404（不存在、空串、跨访客实时旅程）均返回 JSON 且零扣次数
+    for (const badId of ["no-such-journey", "", "   ", liveId]) {
+      const r404 = await fetch(`${server.baseUrl}/api/debate`, {
+        method: "POST", headers: visitorA, body: JSON.stringify({ journeyId: badId, doubt: "纠结选哪边" })
+      });
+      assert.equal(r404.status, 404);
+      assert.match(r404.headers.get("content-type"), /^application\/json/);
+      assert.equal((await r404.json()).error.code, "NOT_FOUND");
+    }
+
+    // 2. 400 坏输入返回 JSON 且零扣次数
+    for (const badBody of [
+      { journeyId: "debate-err" },
+      { journeyId: "debate-err", doubt: "   " },
+      { journeyId: "debate-err", doubt: "\u0000\u0007" },
+      { journeyId: "debate-err", doubt: "疑".repeat(501) },
+      { journeyId: "debate-err", doubt: "合理疑惑", profile: "not-object" },
+      { journeyId: "debate-err", doubt: "合理疑惑", profile: { concernsOn: "not-array" } }
+    ]) {
+      const r400 = await fetch(`${server.baseUrl}/api/debate`, {
+        method: "POST", headers: visitorA, body: JSON.stringify(badBody)
+      });
+      assert.equal(r400.status, 400);
+      assert.match(r400.headers.get("content-type"), /^application\/json/);
+      assert.equal((await r400.json()).error.code, "INVALID_INPUT");
+    }
+    assert.equal(debateLlmCalls, 0);
+
+    // 3. 第 1 次合法请求：客户端流中途断开，立即中止模型调用 signal
+    const clientAbort = new AbortController();
+    const resAbort = await fetch(`${server.baseUrl}/api/debate`, {
+      method: "POST", headers: visitorA, signal: clientAbort.signal,
+      body: JSON.stringify({ journeyId: "debate-err", doubt: "担心读博压力太大" })
+    });
+    assert.equal(resAbort.status, 200);
+    const reader = resAbort.body.getReader();
+    await reader.read();
+    clientAbort.abort();
+    await reader.cancel().catch(() => {});
+    const abortedInTime = await Promise.race([
+      abortedPromise,
+      new Promise((resolve) => setTimeout(() => resolve(false), 1500))
+    ]);
+    assert.equal(abortedInTime, true, "客户端断开后应立即中止圆桌模型 signal");
+    assert.equal(serverSignal?.aborted, true);
+
+    // 4. 第 2 次合法请求：触发总超时（120ms），发 unavailable(model-unavailable) + done
+    abortedPromise = new Promise((resolve) => { resolveAborted = resolve; });
+    const resTimeout = await fetch(`${server.baseUrl}/api/debate`, {
+      method: "POST", headers: visitorA,
+      body: JSON.stringify({ journeyId: "debate-err", doubt: "想听听两边怎么反驳" })
+    });
+    assert.equal(resTimeout.status, 200);
+    const { events: timeoutEvents } = parseDataOnlySse(await resTimeout.text());
+    assert.deepEqual(timeoutEvents, [
+      { type: "unavailable", reason: "model-unavailable" },
+      { type: "done" }
+    ]);
+
+    // 5. 第 3 次合法请求超过 debateLimit=2 -> 429 VISITOR_LIMIT JSON（证明前面 404/400 零扣额）
+    const callsBeforeLimit = debateLlmCalls;
+    const r429 = await fetch(`${server.baseUrl}/api/debate`, {
+      method: "POST", headers: visitorA,
+      body: JSON.stringify({ journeyId: "debate-err", doubt: "第三次再问问" })
+    });
+    assert.equal(r429.status, 429);
+    assert.match(r429.headers.get("content-type"), /^application\/json/);
+    assert.equal((await r429.json()).error.code, "VISITOR_LIMIT");
+    assert.equal(debateLlmCalls, callsBeforeLimit);
+  });
+
+  test("POST /api/guide 完整跑通 ask、gap 与 tour SSE（接真 guardAi，仅 data: 行）", async (t) => {
+    const base = buildRichJourney("guide-ok");
+    const pinA = base.tree.pins.find((pin) => pin.path === "a");
+    let guardBatches = 0;
+    const llm = {
+      ready: true,
+      json: async (instructions, input) => {
+        if (instructions.startsWith("你是独立的内容复核员")) {
+          guardBatches++;
+          return { items: input.items.map(({ id }) => ({ id, verdict: "supported" })) };
+        }
+        if (input.question) {
+          if (input.question.includes("海外")) return { covered: false, pinId: pinA.id };
+          return {
+            covered: true,
+            points: [
+              { text: "赵远提到硕士毕业进企业做研发后，收入能自己承担房租和生活开销。", refs: ["answer-703"] },
+              { text: "大多数人进企业研发都能很快实现高薪自由。", refs: ["answer-703"] }
+            ],
+            advice: { text: "如果看重尽早经济独立，可以先打听目标岗位的薪资结构。", refs: [] }
+          };
+        }
+        return {
+          stops: [
+            { cardId: "answer-703", why: "赵远记录了进企业做研发后承担房租开销的真实体验。" },
+            { cardId: "answer-704", why: "孙平走过读博再转企业算法的路径，能看到中途改道后的节奏。" }
+          ]
+        };
+      }
+    };
+
+    const server = await startServer({
+      zhihu: { ready: false }, llm,
+      snapshots: { prepared: new Map([["guide-ok", base]]), opening: null }
+    });
+    t.after(server.close);
+
+    // 1. ask -> answer（且真 guardAi 过滤掉统计口吻那一条）
+    const askRes = await fetch(`${server.baseUrl}/api/guide`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        journeyId: "guide-ok",
+        mode: "ask",
+        question: "进企业做研发能负担房租开销吗？",
+        history: [{ role: "user", text: "我比较在意收入和节奏" }],
+        profile: { situation: "研二想早点经济独立", concernsOn: ["收入"] }
+      })
+    });
+    assert.equal(askRes.status, 200);
+    assert.equal(askRes.headers.get("content-type"), "text/event-stream; charset=utf-8");
+    const { events: askEvents } = parseDataOnlySse(await askRes.text());
+    assert.equal(askEvents.length, 2);
+    assert.equal(askEvents[0].type, "answer");
+    assert.equal(askEvents[0].aiLabeled, true);
+    assert.equal(askEvents[0].points.length, 1, "含统计口吻的回答条目应被真实 guardAi 过滤");
+    assert.equal(askEvents[0].advice?.text, "如果看重尽早经济独立，可以先打听目标岗位的薪资结构。");
+    assert.deepEqual(askEvents[1], { type: "done" });
+
+    // 2. ask -> gap
+    const gapRes = await fetch(`${server.baseUrl}/api/guide`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ journeyId: "guide-ok", mode: "ask", question: "海外申博奖学金好拿吗？" })
+    });
+    assert.equal(gapRes.status, 200);
+    const { events: gapEvents } = parseDataOnlySse(await gapRes.text());
+    assert.deepEqual(gapEvents, [{ type: "gap", pinId: pinA.id }, { type: "done" }]);
+
+    // 3. tour -> stops
+    const tourRes = await fetch(`${server.baseUrl}/api/guide`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        journeyId: "guide-ok",
+        mode: "tour",
+        profile: { situation: "在意房租开销和转行退路", concernsOn: ["收入", "节奏"] }
+      })
+    });
+    assert.equal(tourRes.status, 200);
+    const { events: tourEvents } = parseDataOnlySse(await tourRes.text());
+    assert.equal(tourEvents.length, 2);
+    assert.equal(tourEvents[0].type, "tour");
+    assert.equal(tourEvents[0].aiLabeled, true);
+    assert.deepEqual(tourEvents[0].stops.map(({ cardId }) => cardId), ["answer-703", "answer-704"]);
+    assert.deepEqual(tourEvents[1], { type: "done" });
+    assert.equal(guardBatches, 2);
+  });
+
+  test("POST /api/guide 前置 404/400（含开流前 CHAT_QUESTION_REQUIRED）/429 返回 JSON 且零扣次数，危机超长发 boundary，断开中止与总超时收尾", async (t) => {
+    const base = buildRichJourney("guide-err");
+    let guideLlmCalls = 0;
+    let serverSignal = null;
+    let resolveAborted;
+    let abortedPromise = new Promise((resolve) => { resolveAborted = resolve; });
+
+    const llm = {
+      ready: true,
+      json: async (_instructions, _input, signal) => {
+        guideLlmCalls++;
+        serverSignal = signal;
+        return await new Promise((_resolve, reject) => {
+          const onAbort = () => {
+            resolveAborted(true);
+            reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+          };
+          if (signal.aborted) return onAbort();
+          signal.addEventListener("abort", onAbort, { once: true });
+        });
+      }
+    };
+
+    const server = await startServer({
+      zhihu: { ready: false }, llm, trustProxy: true, guideLimit: 3, guideTimeoutMs: 250,
+      snapshots: { prepared: new Map([["guide-err", base]]), opening: null }
+    });
+    t.after(server.close);
+    const headers = { "Content-Type": "application/json", "X-Forwarded-For": "198.51.100.91" };
+
+    // 1. 404 NOT_FOUND JSON（不扣次）
+    for (const badId of ["missing-guide-journey", "", "   "]) {
+      const r404 = await fetch(`${server.baseUrl}/api/guide`, {
+        method: "POST", headers, body: JSON.stringify({ journeyId: badId, mode: "tour" })
+      });
+      assert.equal(r404.status, 404);
+      assert.match(r404.headers.get("content-type"), /^application\/json/);
+      assert.equal((await r404.json()).error.code, "NOT_FOUND");
+    }
+
+    // 2. 400 开流前 JSON 拦截（含 CHAT_QUESTION_REQUIRED 必须在写响应头前挡住，不扣次）
+    const badCases = [
+      [{ journeyId: "guide-err", mode: "bad-mode" }, "GUIDE_INPUT"],
+      [{ journeyId: "guide-err", mode: "tour", profile: [] }, "GUIDE_INPUT"],
+      [{ journeyId: "guide-err", mode: "ask", question: "a" }, "CHAT_QUESTION_REQUIRED"],
+      [{ journeyId: "guide-err", mode: "ask", question: "   " }, "CHAT_QUESTION_REQUIRED"],
+      [{ journeyId: "guide-err", mode: "ask", question: "问".repeat(301) }, "CHAT_QUESTION_REQUIRED"],
+      [{ journeyId: "guide-err", mode: "ask", question: "读博前两年压力大吗？", history: "not-array" }, "CHAT_INPUT"]
+    ];
+    for (const [payload, expectedCode] of badCases) {
+      const r400 = await fetch(`${server.baseUrl}/api/guide`, {
+        method: "POST", headers, body: JSON.stringify(payload)
+      });
+      assert.equal(r400.status, 400);
+      assert.match(r400.headers.get("content-type"), /^application\/json/, "开流前错误必须返回 JSON 而非 SSE");
+      assert.equal((await r400.json()).error.code, expectedCode);
+    }
+    assert.equal(guideLlmCalls, 0);
+
+    // 3. 第 1 次合法请求：超过 300 字但含危机念头，不误拦为 400，走 SSE 发 boundary(crisis) + done
+    const crisisRes = await fetch(`${server.baseUrl}/api/guide`, {
+      method: "POST", headers,
+      body: JSON.stringify({ journeyId: "guide-err", mode: "ask", question: "最近撑不住了不想活" + "啊".repeat(305) })
+    });
+    assert.equal(crisisRes.status, 200);
+    assert.equal(crisisRes.headers.get("content-type"), "text/event-stream; charset=utf-8");
+    const { events: crisisEvents } = parseDataOnlySse(await crisisRes.text());
+    assert.equal(crisisEvents.length, 2);
+    assert.equal(crisisEvents[0].type, "boundary");
+    assert.equal(crisisEvents[0].boundary.risk, "crisis");
+    assert.match(crisisEvents[0].boundary.message, /12356/);
+    assert.deepEqual(crisisEvents[1], { type: "done" });
+    assert.equal(guideLlmCalls, 0);
+
+    // 4. 第 2 次合法请求：客户端流中途断开，立即中止模型 signal
+    const clientAbort = new AbortController();
+    const resAbort = await fetch(`${server.baseUrl}/api/guide`, {
+      method: "POST", headers, signal: clientAbort.signal,
+      body: JSON.stringify({ journeyId: "guide-err", mode: "ask", question: "读博前两年压力大吗？" })
+    });
+    assert.equal(resAbort.status, 200);
+    const reader = resAbort.body.getReader();
+    await reader.read();
+    clientAbort.abort();
+    await reader.cancel().catch(() => {});
+    const abortedInTime = await Promise.race([
+      abortedPromise,
+      new Promise((resolve) => setTimeout(() => resolve(false), 1500))
+    ]);
+    assert.equal(abortedInTime, true, "客户端断开后应立即中止带路模型 signal");
+    assert.equal(serverSignal?.aborted, true);
+
+    // 5. 第 3 次合法请求：触发总超时（120ms），发 unavailable(model-unavailable) + done
+    abortedPromise = new Promise((resolve) => { resolveAborted = resolve; });
+    const resTimeout = await fetch(`${server.baseUrl}/api/guide`, {
+      method: "POST", headers,
+      body: JSON.stringify({ journeyId: "guide-err", mode: "tour" })
+    });
+    assert.equal(resTimeout.status, 200);
+    const { events: timeoutEvents } = parseDataOnlySse(await resTimeout.text());
+    assert.deepEqual(timeoutEvents, [
+      { type: "unavailable", reason: "model-unavailable" },
+      { type: "done" }
+    ]);
+
+    // 6. 第 4 次超过 guideLimit=3 -> 429 VISITOR_LIMIT JSON（证明前面 404/400 零扣额）
+    const callsBeforeLimit = guideLlmCalls;
+    const r429 = await fetch(`${server.baseUrl}/api/guide`, {
+      method: "POST", headers,
+      body: JSON.stringify({ journeyId: "guide-err", mode: "tour" })
+    });
+    assert.equal(r429.status, 429);
+    assert.match(r429.headers.get("content-type"), /^application\/json/);
+    assert.equal((await r429.json()).error.code, "VISITOR_LIMIT");
+    assert.equal(guideLlmCalls, callsBeforeLimit);
   });
 });
