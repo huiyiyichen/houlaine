@@ -305,6 +305,9 @@ export function createBrowser({ hash = "", routes, storage = new Map(), calm = t
       const sent = init.body ? JSON.parse(init.body) : undefined;
       calls.push({ method, path, body: sent });
       const reply = await routes(method, path, sent);
+      if (reply?.__stream) {
+        return { ok: true, status: 200, text: async () => "", body: { getReader: () => ({ read: () => reply.read(), cancel: async () => {} }) } };
+      }
       const status = reply?.__status ?? 200;
       const json = JSON.stringify(reply ?? {});
       return { ok: status < 400, status, text: async () => json };
@@ -364,6 +367,37 @@ export function createBrowser({ hash = "", routes, storage = new Map(), calm = t
       await settle();
     }
   };
+}
+
+/**
+ * 假的 SSE 回包（docs/13 4.3）。routes 返回它，测试一条条 push，最后 end()；
+ * 传 events 就是一口气推完再发 done。fail() 是中途断线。
+ */
+export function sseStream(events) {
+  const queue = [];
+  let wake = null;
+  let state = "open";
+  const frame = (text) => new TextEncoder().encode(text);
+  const stream = {
+    __stream: true,
+    push(event) { queue.push(frame(`data: ${JSON.stringify(event)}\n\n`)); wake?.(); },
+    heartbeat() { queue.push(frame(": 心跳\n\n")); wake?.(); },
+    end() { stream.push({ type: "done" }); state = "ended"; wake?.(); },
+    fail() { state = "failed"; wake?.(); },
+    async read() {
+      for (;;) {
+        if (queue.length) return { done: false, value: queue.shift() };
+        if (state === "ended") return { done: true };
+        if (state === "failed") throw new Error("断线");
+        await new Promise((resolve) => { wake = resolve; });
+      }
+    }
+  };
+  if (events) {
+    events.forEach((event) => stream.push(event));
+    stream.end();
+  }
+  return stream;
 }
 
 let boots = 0;

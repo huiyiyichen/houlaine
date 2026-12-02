@@ -621,15 +621,17 @@ describe("路尽头", () => {
     assert.equal(byClass(page, "road-end").length, 1);
   });
 
-  test("顺序是样本说明、后悔、换路、轮到你；不放带路和圆桌的占位", () => {
+  test("顺序是样本说明、后悔、换路，再是问看山和圆桌的位置，最后是轮到你", () => {
     const journey = sample();
     journey.map.regrets = [{ path: "a", text: "有人后悔。", from: ["a1"] }];
     journey.cards[0].transition = { from: "b", to: "a", summary: "回来读博。" };
     journey.tree.switches = [{ cardId: "a1" }];
     const section = byClass(ended(journey), "road-end")[0];
-    assert.deepEqual(section.children.filter((child) => child.tag).map((child) => classes(child)[0]),
-      ["sample", "end-regrets", "end-turns", "end-cta"]);
-    assert.doesNotMatch(text(section), /圆桌|带路/);
+    const kids = (node) => node.children.filter((child) => child.tag).map((child) => classes(child)[0]);
+    assert.deepEqual(kids(section), ["road-facts", "end-talk", "end-cta"]);
+    assert.deepEqual(kids(byClass(section, "road-facts")[0]), ["sample", "end-regrets", "end-turns"]);
+    // 问看山和圆桌的内容是页面挂上去之后才有的，数据变了重画前三块时不会碰它们
+    assert.equal(byClass(section, "end-talk")[0].children.length, 0);
     assert.match(text(byClass(section, "sample")[0]), /一共 9 段知乎经历：读博 7 段，去工作 2 段/);
   });
 });

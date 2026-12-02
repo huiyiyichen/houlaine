@@ -357,8 +357,11 @@ export function sampleHtml(model) {
     `<p>这两条路上一共 ${cards.length} 段知乎经历：${esc(pathName(model, "a"))} ${count("a")} 段，${esc(pathName(model, "b"))} ${count("b")} 段。</p>`;
 }
 
+// 页面上排着的人（不管收没收起来），点名字走得回去的就是这些
+export const placedIds = (model) => new Set(placedCards(model).map((card) => card.id));
+
 // “依据：某某”：点名字走回那张卡。只列页面上走得到的人。
-function basisHtml(model, ids, onPage) {
+export function basisHtml(model, ids, onPage) {
   return '<p class="basis"><span>依据：</span>' + ids.map((id) =>
     onPage.has(id) ? `<button type="button" class="basis-who" data-goto="${esc(id)}">${esc(authorOf(model.cards.get(id)))}</button>` : ""
   ).join("") + "</p>";
@@ -400,10 +403,15 @@ export function turnsHtml(model, journey, now) {
     }).join("") + "</ul></section>";
 }
 
+// 数据变了要重画的几块；下面问看山和圆桌的对话不能跟着重画，单独放
+export function roadFactsHtml(model, journey, now) {
+  return `<div class="sample">${sampleHtml(model)}</div>` + regretsHtml(model, journey) + turnsHtml(model, journey, now);
+}
+
 export function roadEndHtml(model, journey, now) {
   return '<section class="road-end" aria-label="走到头了">' +
-    `<div class="sample">${sampleHtml(model)}</div>` +
-    regretsHtml(model, journey) + turnsHtml(model, journey, now) +
+    `<div class="road-facts" id="roadFacts">${roadFactsHtml(model, journey, now)}</div>` +
+    '<div class="end-talk" id="endTalk"></div>' +
     '<div class="end-cta"><button type="button" class="btn" data-contribute-other>轮到看山问你：后来呢</button>' +
     '<button type="button" class="btn quiet" data-overview>看整张图</button></div></section>';
 }
@@ -453,6 +461,7 @@ export function walkHtml(ctx, { heading, sparseHtml = "", walkerSrc }) {
     `<div class="onward">${counts[other] ? `<button type="button" class="btn quiet mobile-switch-path" data-path="${other}">换看「${esc(pathName(model, other))}」（${counts[other]} 段）</button>` : ""}</div></div>` +
     `<div id="roadEnd">${roadEndHtml(model, ctx.journey, ctx.now)}</div>` +
     '<div class="dock" id="dock" role="dialog" aria-labelledby="dockTitle" tabindex="-1" hidden></div>' +
+    '<div class="dock tour-bar" id="tourBar" role="dialog" aria-label="看山带路" tabindex="-1" hidden></div>' +
     '<button type="button" class="minimap" id="minimap" data-overview aria-label="看整张图" hidden></button></section>';
 }
 
